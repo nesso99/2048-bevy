@@ -5,6 +5,10 @@ edition = "2021"
 description = "2048 game logic and Bevy rewrite"
 publish = false
 
+[[bin]]
+name = "twenty48"
+path = "src/main.rs"
+
 [dependencies]
 bevy = "0.20.1"
 
