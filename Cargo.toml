@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "2048 game logic and Bevy rewrite"
 publish = false
+
+[dependencies]
+bevy = "0.20.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
