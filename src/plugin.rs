@@ -402,17 +402,48 @@ fn apply_move(state: &mut PlayState, dir: Direction) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_view(
     state: Res<PlayState>,
     mut tiles: Query<(&TileCell, &mut BackgroundColor, &Children)>,
-    mut tile_text: Query<(&mut Text, &mut TextColor)>,
-    mut score: Query<&mut Text, With<ScoreText>>,
-    mut best: Query<&mut Text, (With<BestText>, Without<ScoreText>)>,
-    mut overlay: Query<&mut Node, With<OverlayPanel>>,
-    mut overlay_msg: Query<&mut Text, With<OverlayMessage>>,
-    mut win_btns: Query<&mut Node, (With<WinButtons>, Without<LossButtons>)>,
-    mut loss_btns: Query<&mut Node, (With<LossButtons>, Without<WinButtons>)>,
+    mut tile_text: Query<
+        (&mut Text, &mut TextColor),
+        (
+            Without<ScoreText>,
+            Without<BestText>,
+            Without<OverlayMessage>,
+        ),
+    >,
+    mut score: Query<&mut Text, (With<ScoreText>, Without<BestText>, Without<OverlayMessage>)>,
+    mut best: Query<&mut Text, (With<BestText>, Without<ScoreText>, Without<OverlayMessage>)>,
+    mut overlay: Query<
+        &mut Node,
+        (
+            With<OverlayPanel>,
+            Without<WinButtons>,
+            Without<LossButtons>,
+        ),
+    >,
+    mut overlay_msg: Query<
+        &mut Text,
+        (With<OverlayMessage>, Without<ScoreText>, Without<BestText>),
+    >,
+    mut win_btns: Query<
+        &mut Node,
+        (
+            With<WinButtons>,
+            Without<LossButtons>,
+            Without<OverlayPanel>,
+        ),
+    >,
+    mut loss_btns: Query<
+        &mut Node,
+        (
+            With<LossButtons>,
+            Without<WinButtons>,
+            Without<OverlayPanel>,
+        ),
+    >,
 ) {
     for (TileCell(i), mut bg, children) in &mut tiles {
         let x = i % 4;
