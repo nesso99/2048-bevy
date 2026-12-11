@@ -1,0 +1,64 @@
+# Game rules
+
+The port matches Gabriele Cirulli’s 2048. Coordinates match that game: `x` is the column, `y` is the row, and `y` grows downward. The Bevy view flips `y` when it draws. The rules module does not.
+
+A move that changes nothing does not spawn a tile and does not change the score.
+
+## Board
+
+- Size is 4×4. One tile per cell.
+- A new game places **two** tiles on distinct empty cells.
+- A spawned tile is **2** ninety percent of the time and **4** ten percent of the time.
+- The empty cell and the 2-vs-4 choice come from an injected random source so tests can script them.
+
+## One move
+
+Directions are up, right, down, and left. Arrows and WASD both map to those four. The grid is walked from the far side of the direction, so a left move walks columns from `x = 0` and a right move walks from `x = 3`. Same for rows.
+
+Each occupied cell sends its tile as far as it can travel in that direction:
+
+- It slides into the farthest empty cell before the next blocker.
+- If the next cell holds a tile of **equal value** that has **not** already merged on this move, the two become one tile of double value on that cell. The score increases by the **new** value (merging two 2s adds 4).
+- A tile produced by a merge is inert for the rest of that move. It cannot merge again until the next move.
+
+That last rule is why a whole row of 2s does not collapse into one 8.
+
+After a move that changed at least one tile, spawn one new tile. Then, if no empty cell remains and no two orthogonal neighbors share a value, the game is over.
+
+## Worked rows
+
+Left, and the rest of the row empty:
+
+| Before | After | Score delta |
+| --- | --- | --- |
+| 2, 2, empty, empty | 4, empty, empty, empty | +4 |
+| 2, 2, 2, 2 | 4, 4, empty, empty | +8 |
+| 2, 2, 2, empty | 4, 2, empty, empty | +4 |
+| 4, 2, 2, empty | 4, 4, empty, empty | +4 |
+| 2, 2, 4, empty | 4, 4, empty, empty | +4 |
+| 2, empty, empty, 2 | 4, empty, empty, empty | +4 |
+| 2, 4, 8, 16 | unchanged, no spawn | 0 |
+
+Rows and columns do not mix. A vertical neighbor never merges on a horizontal move.
+
+## Win and loss
+
+- Creating a tile of **2048** sets won. Input stops. The player can **keep playing** or start a new game.
+- Keep playing clears the pause. `won` stays true, so a later 2048 does not open the win message again.
+- Loss is a full board with no orthogonal pair of equal values. A full board that still has one such pair is not a loss.
+- New game clears the board, score, won, loss, and keep-playing, then places two tiles. The best score stays.
+
+## What is saved
+
+Saved between sessions, in one JSON file:
+
+- grid, score, won, over, keep-playing
+- best score, updated whenever score exceeds it
+
+On **loss**, delete the in-progress game and keep the best score. On a win that is still waiting for keep-playing, keep the in-progress game so a relaunch shows the win message again. New game deletes the in-progress game.
+
+Closing the window is not a loss. The in-progress game remains.
+
+## What v1 does not include
+
+Undo, a larger board, themes, online scores, and sound. Those are out of the roadmap on purpose.
