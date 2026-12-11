@@ -437,6 +437,8 @@ mod tests {
 
         let mut rng2 = ScriptedRng::new(vec![0.0], vec![0]);
         assert!(g.move_dir(Direction::Left, &mut rng2));
+        assert_eq!(g.get(0, 0), 2048);
+        assert_eq!(g.score, 2048);
         assert!(g.won);
         assert!(g.keep_playing);
         assert!(!g.over);
