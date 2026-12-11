@@ -1,44 +1,51 @@
 # Product roadmap
 
-Stop point is **v1.0.0**: a desktop 2048 that follows [game-rules.md](game-rules.md) and looks like the familiar board. Each version is one release branch and one GitHub issue. Do not start a version before the previous tag exists.
+**v1.0.0 is the product.** It is a desktop window with every player-facing feature of Gabriele Cirulli’s 2048. The checklist below is the definition of done. v0.1 through v0.5 are build steps toward that window, not a smaller game.
 
-Out of scope for the whole roadmap: undo, board sizes other than 4×4, accounts, leaderboards, sound, and a web build.
+Out of scope, because the original does not have them: undo, a board other than 4×4, sound, accounts, themes, and a web build.
+
+The website’s “official version” warning, the git.io phone link, and the Apple startup images stay on the website. The window keeps the credit line in [game-rules.md](game-rules.md).
+
+## v1.0 checklist
+
+Play and screen, all required at the tag:
+
+- Rules in [game-rules.md](game-rules.md), including the worked rows, win, keep going, and loss.
+- Keys: arrows, WASD, vim `hjkl`, and `R`. Modifiers block both move and restart.
+- Swipe on the board only, 10px, one pointer, dominant axis.
+- Every move commits immediately. The slide restarts. Input is not locked during the animation.
+- Screen copy in the rules doc, including `+N` on the score.
+- Layout, type, color, and motion timings in [architecture.md](architecture.md), including the narrow layout at 520px and the window icon.
+- Save file: best survives a quit, a loss clears the board, a win waiting on Keep going comes back as that win, and a storage failure stays in memory for the session.
 
 ## v0.1.0 — Rules
 
-A `twenty48` crate on Bevy 0.20 with no requirement to open a window.
+A `twenty48` crate on Bevy 0.20. `src/logic.rs` implements the rules except the save file. Scripted random source. Tests cover every worked row, the other three directions, a no-op move, win pause, keep going, and loss. `cargo test` and `cargo clippy -- -D warnings` pass without a display.
 
-- `src/logic.rs` implements [game-rules.md](game-rules.md) except the save file.
-- Scripted random source. Tests cover every worked row, the other three directions, no-op moves, win pause, keep playing, and loss.
-- `cargo test` and `cargo clippy -- -D warnings` pass.
-- `rust-toolchain.toml` pins stable with rustfmt and clippy, same idea as `flappy-bird-bevy`.
-
-No sprites and no save yet. A binary may exist only so the crate builds; it can show an empty window or it can wait until v0.2.
+`rust-toolchain.toml` pins stable with rustfmt and clippy. No window required.
 
 ## v0.2.0 — Board
 
-You can play a full game with the keyboard. Tiles jump to their cells. No slide animation.
+You can finish a game from the keyboard. Tiles jump to their cells.
 
-- Arrow keys and WASD move. `R` and a New Game button restart.
-- Score updates. Best is on screen but only for this process.
-- Win overlay with Keep playing and Try again. Loss overlay with Try again.
-- Input is ignored while the win overlay is up, until Keep playing.
+- Arrows, WASD, `hjkl`, and `R`, with modifiers ignored.
+- New Game, You win!, Game over!, Keep going, and Try again, with the original show and hide rules.
+- Score updates. Best is for this process only. `+N` can wait until v0.3.
 
 ## v0.3.0 — Motion
 
-Tiles slide, new tiles scale in, merges pop, about 100ms. At most one move is queued during a slide. The rules do not change.
+The timings in the architecture doc: 100ms slide, new-tile appear, merge pop, score `+N`, and the delayed win and loss fade. A new move commits immediately and restarts the slide.
 
 ## v0.4.0 — Memory
 
-The save file from [architecture.md](architecture.md). Best score survives a restart of the process. Loss clears the in-progress game and keeps best. A win that is still waiting for Keep playing comes back as a win after relaunch. A broken save file starts a new game.
+The save file from the architecture doc, including the in-memory fallback when the file cannot be used.
 
-## v0.5.0 — Feel
+## v0.5.0 — Screen
 
-Colors and type from the palette in [architecture.md](architecture.md). Empty cells read as a grid, not a blank quad. Pointer drag on the board is a swipe in the dominant direction, with a small threshold so a click does not move. Window layout still shows title, score, best, new game, and the board without scrolling on a 1280×800 desktop.
+The wide and narrow layouts, Clear Sans, the palette, rounded cells, tile text sizes, the 2048 glow, the intro, the how-to-play line, the credit line, and the window icon.
 
 ## v1.0.0 — Release
 
-- Short how-to-play on the window: slide matching tiles, join them, reach 2048.
-- README run instructions for Fedora, including the Bevy system packages.
-- Changelog entry. Tag `v1.0.0`.
-- Played on Fedora/Wayland: new game, a merge, a no-op slide, win, keep playing, loss, quit, relaunch restores best and a mid-game board.
+The checklist above, played on Fedora/Wayland: new game, a merge, a no-op slide, a fast second key during the slide, vim and WASD, a modifier chord that does nothing, a swipe, `+N`, win, keep going, loss, quit, and a relaunch that restores best and a mid-game board. A window at 400px wide uses the narrow layout.
+
+README explains how to build and run on Fedora, including the Bevy system packages. Changelog entry. Tag `v1.0.0`.

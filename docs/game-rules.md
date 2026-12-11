@@ -13,7 +13,7 @@ A move that changes nothing does not spawn a tile and does not change the score.
 
 ## One move
 
-Directions are up, right, down, and left. Arrows and WASD both map to those four. The grid is walked from the far side of the direction, so a left move walks columns from `x = 0` and a right move walks from `x = 3`. Same for rows.
+Directions are up, right, down, and left. The grid is walked from the far side of the direction, so a left move walks columns from `x = 0` and a right move walks from `x = 3`. Same for rows.
 
 Each occupied cell sends its tile as far as it can travel in that direction:
 
@@ -59,6 +59,43 @@ On **loss**, delete the in-progress game and keep the best score. On a win that 
 
 Closing the window is not a loss. The in-progress game remains.
 
+## Input
+
+These keys move, and only when no modifier is held (Ctrl, Alt, Shift, Super):
+
+| Direction | Keys |
+| --- | --- |
+| Up | Up, W, K |
+| Right | Right, D, L |
+| Down | Down, S, J |
+| Left | Left, A, H |
+
+`R` with no modifier starts a new game, including while the win or loss overlay is up. A move key does nothing while that overlay is up, until Keep going.
+
+A pointer stroke on the board is a swipe. One pointer only. If the longer axis travels more than 10 pixels, that axis picks the direction. A shorter stroke does nothing. Strokes that start outside the board do nothing.
+
+Each accepted key or swipe changes the grid immediately. The view restarts its slide from the new previous positions. The game does not lock input for the length of the animation.
+
+## Screen copy
+
+| Place | Text |
+| --- | --- |
+| Title | 2048 |
+| Score well | Score |
+| Best well | Best |
+| Under the title | Join the numbers and get to the **2048 tile!** |
+| Button | New Game |
+| Win overlay | You win! |
+| Win buttons | Keep going, Try again |
+| Loss overlay | Game over! |
+| Loss button | Try again |
+| Under the board | **How to play:** Use your **arrow keys** to move the tiles. When two tiles with the same number touch, they **merge into one!** |
+| Credit | Created by Gabriele Cirulli. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
+
+A merge that raises the score shows `+N` on the score well, where N is the points just added. It rises and fades over 600ms. The best well does not show it.
+
 ## What v1 does not include
 
-Undo, a larger board, themes, online scores, and sound. Those are out of the roadmap on purpose.
+The original game has no undo, no other board size, no sound, no accounts, and no themes. Those stay out.
+
+The website’s “this is the official version” warning, the git.io phone link, and the Apple startup images are the site, not the game. The desktop window does not claim to be that site. The credit line above stays.

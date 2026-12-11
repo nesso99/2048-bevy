@@ -1,6 +1,6 @@
 # 2048
 
-A desktop [2048](https://github.com/gabrielecirulli/2048) written in Rust with [Bevy](https://bevy.org) 0.20. Same rules as Gabriele Cirulli’s game: a 4×4 board, slide to merge equal tiles, first 2048 wins, and you can keep playing.
+A desktop [2048](https://github.com/gabrielecirulli/2048) written in Rust with [Bevy](https://bevy.org) 0.20. **v1.0.0** is the product: every player-facing feature of Gabriele Cirulli’s game, in a desktop window. The version steps in the roadmap are how we get there.
 
 The crate is not in the tree yet. [v0.1](docs/product-roadmap.md) adds it. Until then this repository is the plan: rules, architecture, roadmap, and git workflow.
 
