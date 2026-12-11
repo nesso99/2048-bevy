@@ -157,7 +157,7 @@ fn setup_ui(mut commands: Commands) {
                         ..default()
                     },
                     children![
-                        (text_bundle("2048", 48.0), TextColor(srgb("#776e65")),),
+                        text_bundle("2048", 48.0),
                         (
                             Node {
                                 column_gap: px(8.0),
