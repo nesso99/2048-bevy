@@ -52,4 +52,4 @@ The wide and narrow layouts, including the scrolling column. Clear Sans Regular 
 
 The checklist above, played on Fedora/Wayland: new game, a merge, a no-op slide, a held arrow that repeats, a fast second key during the slide, vim and WASD, a modifier chord that does nothing, `+N`, win, keep going, a no-op after keep going that does not save, loss, quit, and a relaunch that restores best and a mid-game board. A window at 400px wide uses the narrow layout, and the column scrolls. The swipe is checked on a touchscreen.
 
-README explains how to build and run on Fedora, including the Bevy system packages. Changelog entry. Tag `v1.0.0`.
+README explains how to build and run on Fedora, including the Bevy system packages. Changelog entry. Tag `v1.0.0`. After the tag, make `nesso99/2048-bevy` public. It stays private until then. The license is already MIT. The window and the README thank Gabriele Cirulli as the source of the game.

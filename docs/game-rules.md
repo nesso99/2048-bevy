@@ -107,8 +107,8 @@ The window title is `2048`.
 | Loss overlay | Game over! |
 | Loss button | Try again |
 | Under the board | **HOW TO PLAY:** Use your **arrow keys** to move the tiles. When two tiles with the same number touch, they **merge into one!** |
-| Note, under a horizontal rule | **NOTE:** The original 2048 by Gabriele Cirulli is at https://gabrielecirulli.github.io/2048/. This window is a desktop rewrite of that game. |
-| Credit, under a second rule | Created by Gabriele Cirulli. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
+| Note, under a horizontal rule | **NOTE:** With thanks to Gabriele Cirulli. The original 2048 is at https://gabrielecirulli.github.io/2048/. This window is a desktop rewrite of that game. |
+| Credit, under a second rule | Thanks to Gabriele Cirulli, whose 2048 this rewrite follows. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
 
 `HOW TO PLAY:` and `NOTE:` are bold and uppercase. The address, “Gabriele Cirulli.”, “1024 by Veewo Studio”, and “Threes by Asher Vollmer.” are bold underlined links. A click opens the address in the system browser. The address is the original page. `http://git.io/2048` still redirects there, and git.io is retired, so the window links to the page itself.
 

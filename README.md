@@ -14,7 +14,9 @@ The crate is not in the tree yet. [v0.1](docs/product-roadmap.md) adds it. Until
 
 ## Attribution
 
-2048 was created by [Gabriele Cirulli](https://github.com/gabrielecirulli/2048) and is MIT licensed. This project reimplements the rules and the familiar board. It does not copy the original JavaScript or CSS.
+[Gabriele Cirulli](https://github.com/gabrielecirulli/2048) made the original 2048. This rewrite exists thanks to that game. His JavaScript and CSS stay in his repository. Our code is new, and the window thanks him and links to the original.
+
+The repository stays private until v1.0.0 is tagged. After that tag it becomes public under the MIT license below.
 
 ## License
 
