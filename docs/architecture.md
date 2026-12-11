@@ -40,7 +40,7 @@ Spawn chance and cell choice go through a small trait with a method for “pick 
 
 Bevy **0.20**, same line as `flappy-bird-bevy` on this machine. `Cargo.toml` uses the dev profile from that repo so `cargo run` stays playable: dependencies optimized, game code not.
 
-Render tiles as colored rounded rectangles plus a text value. No audio. Ship [Clear Sans](https://01.org/clear-sans) under its license, and fall back to Helvetica Neue, then Arial, then a generic sans.
+Render tiles as colored rounded rectangles plus a text value. No audio. Ship Clear Sans Regular and Bold as TTF, with the Apache-2.0 license. Bevy loads TTF or OTF. The original repo ships WOFF, EOT, and SVG only, and the old 01.org page no longer hosts the font. Once those files are in the crate, the Helvetica Neue and Arial chain is unused.
 
 Palette from the original board:
 
@@ -61,41 +61,66 @@ Palette from the original board:
 
 Those tile colors are the published stylesheet, which is what players see. The Sass source mixes `#edc22e` into `#eee4da`, then mixes an orange or red at 55% for 8, 16, 32, and 64. 4096 and above use `mix(#333, #edc22e, 95%)`, which compiles to `#3c3a32`.
 
-Glow is a gold shadow plus a thin white inner line. Strength is 0 on 2 and 4. Tiles 8 through 64 have no glow. From 128 up the strength is 3/7, 4/7, 5/7, 6/7, and 1 on 2048. The shadow is `0 0 30px 10px` of the lightened gold at strength/1.8, and the inner line is white at strength/3.
+Glow is `0 0 30px 10px rgba(243, 215, 116, a)` plus an inset `0 0 0 1px` of white. `#f3d774` is the lightened gold. Tiles 2 and 4 get the shadow at alpha 0. Tiles 8 through 64 get no shadow. From 128 to 2048, `a` is 0.2381, 0.31746, 0.39683, 0.47619, 0.55556, and the white inset alpha is 0.14286, 0.19048, 0.23810, 0.28571, 0.33333. 4096 and above get no glow. The color loop stops at 2048, and the super style sets no shadow. Do not extend the formula past 2048.
 
 Motion matches the original timings:
 
 | Event | Motion |
 | --- | --- |
-| Slide | 100ms, ease-in-out, from the tile’s previous cell |
-| New tile | Scale 0 to 1 and fade in, 200ms ease, starting 100ms after the spawn |
-| Merge result | Scale 0 to 1.2 at halfway, then back to 1, 200ms ease, starting 100ms after the merge. The two source tiles slide in as well |
-| Score `+N` | Rises and fades, 600ms ease-in |
-| Win or loss overlay | Fades in over 800ms, starting 1200ms after the winning or losing move, so the tile is visible first |
+| Slide | 100ms, ease-in-out, from the tile’s previous logical cell |
+| New tile | Hidden for 100ms (`fill-mode: backwards`, scale 0), then scale 0 to 1 and fade in over 200ms ease |
+| Merge result | Hidden for 100ms, then scale 0 to 1.2 over 100ms ease, then 1.2 to 1 over 100ms ease. Pop does not fade. The two source tiles slide in. The moving parent is drawn first, the stationary parent second, and the result last, so the result paints on top and the mover slides under the stationary tile |
+| Score `+N` | 25px bold, 30px from the right of the well, top 25px to −50px while fading, 600ms ease-in |
+| Win or loss overlay | Hidden for 1200ms, then fades in over 800ms ease |
 
-A new move commits immediately and the view starts a new slide. Nothing is queued and nothing is dropped.
+A launch, fresh or resumed, draws every tile as new, so each one plays the appear. Loaded tiles have no previous cell and no parents. “They do not slide” still leaves the appear in.
 
-Layout, at a content width above 520px:
+A new move commits immediately. The view clears the sprites and slides again from the previous logical cells. Nothing is queued and nothing is dropped. Paint order for an ordinary move is column, then row.
 
-- Page background fills the window. The column is the original page: title on the left, Score and Best on the right, the intro line and New Game under that, then a 500px board, then the how-to-play line and the credit line.
-- Board corner radius 6px. Empty cells and tiles have corner radius 3px. Cells are 106.25px with the original gap inside the 500px board.
-- Tile text is bold. 2 through 64 use 55px. 128, 256, and 512 use 45px. 1024 and 2048 use 35px. 4096 and above use 30px and the super color.
-- The 2048 tile keeps the soft gold glow.
+The clear color is `#faf8ef` before the first frame. If the window would show an empty frame first, keep it hidden until that frame is drawn.
 
-When the window’s content width is 520px or below, use the original narrow layout: a 280px board, cells about 57.5px, title 27px, and the smaller tile text from that breakpoint. The same sentences stay on screen.
+Layout, when the content width is above 520px. Measured positions, from the top of the page:
 
-The window opens at 640×900 so the wide layout fits, including the credit line. The window icon is the original favicon artwork, redrawn for the desktop window.
+| Element | Top | Height |
+| --- | --- | --- |
+| Title, 80px bold | 80 | 112 |
+| Score and Best | 88 | 55 |
+| Intro row | 192 | 42 |
+| Board | 274 | 500 |
+| How to play, two lines | 824 | 61 |
+| First rule | 905 | |
+| Note and second rule and credit, with the note | through about 1220 | |
 
-Win and loss use the original overlays: a light veil for game over, a gold veil for the win. Keep going is on the win overlay only.
+The column scrolls. A 900px window does not fit the wide page, and the original page scrolls, so the window scrolls rather than clipping the credit. Open near 640×800. The window title is `2048`.
+
+- Board corner radius 6px. Empty cells and tiles have corner radius 3px. Cells are 106.25px. Drawn tiles are 107px at `floor(121.25 × i)`: 0, 121, 242, 363.
+- Tile text is bold. 2 through 64 use 55px. 128, 256, and 512 use 45px. 1024 and 2048 use 35px. 4096 and above use 30px and the super color, with no glow.
+
+When the content width is 520px or below, the page is about 813px tall and still scrolls. Board 280px, gap 10px, drawn tiles 58px at `floor(67.5 × i)`: 0, 67, 135, 202. Body text 15px. Body margin is 20px on the top and bottom only. The sides are 0, plus 20px of padding. Title 27px with 15px top margin. Heading margin-bottom 10px. Score wells use padding 15px 10px, min-width 40px, margin-top 0. Intro line-height 1.65 and width 55%. New Game width 42%, padding 0, margin-top 2px, text centered. Default tile text 35px. The larger groups are 25px, 15px, and 10px.
+
+The window icon is `meta/apple-touch-icon.png` from the original, 152×152, white “2048” on gold.
+
+Win and loss veils cover the whole board, including its padding, and they have square corners, so they stick out past the board’s 6px radius. Keep going is on the win overlay only.
+
+| Overlay, wide | Value |
+| --- | --- |
+| Message | 60px bold, line-height 60px, margin-top 222px |
+| Buttons | 59px under the message, New Game style, 9px between them |
+| Game over veil | `rgba(238, 228, 218, 0.5)`, text `#776e65` |
+| Win veil | `rgba(237, 194, 46, 0.5)`, text `#f9f6f2` |
+
+Narrow overlay text is 30px, 90px under the top of the board, and the buttons sit 30px under that.
 
 ## Save file
 
-One JSON file under the user data directory (`twenty48-bevy/save.json`). It holds two fields, the same roles as the original `bestScore` and `gameState` keys. Write on each committed move, on keep going, and on new game. New game and a loss remove the in-progress game and leave best.
+One JSON file under the user data directory (`twenty48-bevy/save.json`). It holds two fields, the same roles as the original `bestScore` and `gameState` keys. Boot writes it. A move that changes the board writes it. Keep going does not. New game writes the new board at once. Only a loss leaves no saved game.
 
-If the file cannot be read or written, keep best and the board in memory for the session, the way the original falls back when `localStorage` throws. A corrupt game does not crash: start a new game and keep best when that field is still readable. Do not delete a file you failed to parse.
+If the file cannot be read or written, keep best and the board in memory for this session. That is wider than the original, which only substitutes memory when its startup probe fails and otherwise stops the draw or the boot. Say so in the code comment next to the fallback.
+
+A file that does not parse is renamed to `save.json.bad`, then the fresh game is written. Leaving it in place would lose it on that first write. A readable best inside a file we otherwise reject is kept.
 
 ## Tests
 
-`cargo test` covers the rows in [game-rules.md](game-rules.md), both axes, the no-op move, double-merge blocking, win pause, keep playing, loss detection, and a serialize round trip. Clippy is `-D warnings`. No GPU test is required for the rules.
+`cargo test` covers the rows in [game-rules.md](game-rules.md), both axes, the no-op move, double-merge blocking, win pause, keep playing, loss detection, `over && won` together, and a serialize round trip. Clippy is `-D warnings`. No GPU test is required for the rules.
 
-Desktop feel (animation, swipe, overlay) is checked by playing the window on Fedora. That wait sits on v1.0, not on every rules change.
+Desktop feel is checked by playing the window on Fedora. The swipe check needs a touchscreen, because a mouse drag is not a swipe. That wait sits on v1.0, not on every rules change.

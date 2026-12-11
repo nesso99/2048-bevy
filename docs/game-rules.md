@@ -43,10 +43,11 @@ Rows and columns do not mix. A vertical neighbor never merges on a horizontal mo
 
 ## Win and loss
 
-- Creating a tile of **2048** sets won. Input stops. The player can **keep playing** or start a new game.
-- Keep playing clears the pause. `won` stays true, so a later 2048 does not open the win message again.
+- Creating a tile of **2048** sets `won`. While `won` is true and keep-playing is false, move input stops. The player can press Keep going or start a new game.
+- Keep going sets keep-playing and hides the overlay. A later 2048 shows nothing because keep-playing is true, not because `won` alone suppresses it.
 - Loss is a full board with no orthogonal pair of equal values. A full board that still has one such pair is not a loss.
-- New game clears the board, score, won, loss, and keep-playing, then places two tiles. The best score stays.
+- If the winning merge also leaves no legal move, both `over` and `won` are true. The loss check runs after the spawn. The overlay is **Game over!** because the view prefers `over`. The save deletes the game, so a relaunch is a new game. `won` stays true only in that process’s memory. The rules test asserts `over && won`. It does not use a single win-or-loss value.
+- New game clears the board, score, `won`, `over`, and keep-playing, then places two tiles and writes that new game at once. The best score stays.
 
 ## What is saved
 
@@ -55,19 +56,21 @@ Saved between sessions, in one JSON file:
 - grid, score, won, over, keep-playing
 - best score, updated whenever score exceeds it
 
-On **loss**, delete the in-progress game and keep the best score. On a win that is still waiting for Keep going, keep the in-progress game so a relaunch shows the win message again. New game deletes the in-progress game.
+Boot writes the file after the first deal or after a restore. A move that changes the board writes it again. A move that changes nothing does not.
 
-Keep going sets the flag and hides the overlay. It does not write the file. The flag is written on the next move. Quitting after Keep going, before another move, reloads the win overlay.
+On **loss**, delete the in-progress game and keep the best score. On a win that is still waiting for Keep going, keep the in-progress game so a relaunch shows the win message again. New game replaces the save with the new board. It does not leave the file empty.
 
-A resumed game draws through the same score path as a move. The view’s remembered score starts at 0, so a saved score of 100 shows `+100` once on that first draw.
+Keep going sets the flag and hides the overlay. It does not write the file. The flag is written on the next move that changes the board. A blocked move does not write, so quitting after Keep going and a no-op key still reloads the win.
+
+A resumed game draws through the same score path as a move. The view’s remembered score starts at 0, so a saved score of 100 shows `+100` once on that first draw. After New Game the remembered score is the old score, the difference is negative, and no `+N` appears. That needs no special case.
 
 Closing the window is not a loss. The in-progress game remains.
 
-If the winning merge also leaves no legal move, the overlay is **Game over!**, not **You win!**. The loss check runs after the spawn.
+Two behaviors are deliberate changes, because the original does not survive them. If `localStorage` fails its startup probe, the original uses an in-memory stand-in. If a later write throws, or if the saved JSON does not parse, the original stops. We keep playing in memory when the file cannot be read or written, and a corrupt file does not stop the process. Rename a file we failed to parse to `save.json.bad`, then write the fresh game. The first draw would otherwise overwrite the corrupt file.
 
 ## Input
 
-These keys move, and only when no modifier is held (Ctrl, Alt, Shift, Super):
+These keys move, and only when no modifier is held (Ctrl, Alt, Shift, Super). Letter keys follow the character the layout types (`logical_key`), the way `event.which` does. On AZERTY the W role is the key labelled Z. Physical key position is not the mapping.
 
 | Direction | Keys |
 | --- | --- |
@@ -76,33 +79,45 @@ These keys move, and only when no modifier is held (Ctrl, Alt, Shift, Super):
 | Down | Down, S, J |
 | Left | Left, A, H |
 
-`R` with no modifier starts a new game, including while the win or loss overlay is up. A move key does nothing while that overlay is up, until Keep going.
+`R` with no modifier starts a new game, including while the win or loss overlay is up. A move key does nothing while that overlay is up, until Keep going. The overlay stays hidden for 1200ms, and moves are already blocked during that wait.
 
-A pointer stroke on the board is a swipe. One pointer only. If the longer axis travels more than 10 pixels, that axis picks the direction. A shorter stroke does nothing. Strokes that start outside the board do nothing.
+The listener is key-down, including the OS auto-repeat. Holding an arrow keeps moving. Holding `R` keeps restarting. A press-once API drops those repeats, so the game reads the repeat flag and lets those events through.
 
-Each accepted key or swipe changes the grid immediately. The view restarts its slide from the new previous positions. The game does not lock input for the length of the animation.
+A swipe is a touch on the board, not a mouse drag. A mouse drag does nothing. The press must start on the board. The release may be anywhere, because the end event is delivered to the element where the touch started. A stroke shorter than or equal to 10px on its longer axis does nothing. When the axes are equal and both are over 10px, the direction is vertical. Positive x is right, negative x is left, positive y is down, negative y is up.
+
+A second finger does not cancel the stroke. The start point stays the first finger’s. An end event while a finger is still down is ignored. When the last finger lifts, the stroke is measured from the first finger’s start to that last finger’s end, and it can still move.
+
+New Game, Try again, and Keep going take a mouse click that presses and releases on the button, or a touch release on the button. A mouse release that started elsewhere does not activate the button. Links and buttons use a pointer cursor.
+
+Each accepted key or swipe changes the grid immediately. The view clears the tiles and slides them again from their previous logical cells, not from where a sprite happened to be mid-slide. Appear and pop delays restart too.
 
 ## Screen copy
 
-| Place | Text |
+The window title is `2048`.
+
+| Place, top to bottom | Text |
 | --- | --- |
 | Title | 2048 |
-| Score well | Score |
-| Best well | Best |
+| Score well | SCORE |
+| Best well | BEST |
 | Under the title | Join the numbers and get to the **2048 tile!** |
 | Button | New Game |
 | Win overlay | You win! |
 | Win buttons | Keep going, Try again |
 | Loss overlay | Game over! |
 | Loss button | Try again |
-| Under the board | **How to play:** Use your **arrow keys** to move the tiles. When two tiles with the same number touch, they **merge into one!** |
-| Credit | Created by Gabriele Cirulli. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
-| Note, under a horizontal rule | The original 2048 by Gabriele Cirulli is at http://git.io/2048. This window is a desktop rewrite of that game. |
+| Under the board | **HOW TO PLAY:** Use your **arrow keys** to move the tiles. When two tiles with the same number touch, they **merge into one!** |
+| Note, under a horizontal rule | **NOTE:** The original 2048 by Gabriele Cirulli is at https://gabrielecirulli.github.io/2048/. This window is a desktop rewrite of that game. |
+| Credit, under a second rule | Created by Gabriele Cirulli. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
 
-A merge that raises the score shows `+N` on the score well, where N is the points just added. It rises and fades over 600ms. The best well does not show it.
+`HOW TO PLAY:` and `NOTE:` are bold and uppercase. The address, “Gabriele Cirulli.”, “1024 by Veewo Studio”, and “Threes by Asher Vollmer.” are bold underlined links. A click opens the address in the system browser. The address is the original page. `http://git.io/2048` still redirects there, and git.io is retired, so the window links to the page itself.
+
+A merge that raises the score shows `+N` on the score well, where N is the points just added. It is 25px bold, `rgba(119, 110, 101, 0.9)`, inset 30px from the right of the well. It moves from 25px below its start to 50px above it and fades, over 600ms ease-in. The best well does not show it.
 
 ## What v1 does not include
 
 The original game has no undo, no other board size, no sound, no accounts, and no themes. Those stay out.
 
-The Apple startup images are iOS home-screen chrome, so the window does not show them. The favicon is the window icon. The note under the how-to-play line is on the page. It links to the original and does not call this window the official site.
+The Apple startup images are pictures of the empty narrow page that iOS shows while a home-screen app loads. The window does not show those files. The desktop stand-in is a clear color of `#faf8ef` before the first frame, and the window stays hidden until that frame is drawn, so launch does not flash black. The window icon is the 152×152 apple-touch icon, white “2048” on gold, not a scaled-up 32×32 favicon.
+
+The original note says this site is the official 2048 and that other apps are fakes. That sentence is false in this window, and it would call this app a fake. The note above keeps the corner and does not say that.
