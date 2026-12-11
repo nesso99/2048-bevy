@@ -48,7 +48,7 @@ Palette from the original board:
 | --- | --- |
 | Page background | `#faf8ef` |
 | Board and score wells | `#bbada0` |
-| Empty cell | `#cdc1b4` |
+| Empty cell | `rgba(238, 228, 218, 0.35)` on the board |
 | Text on 2 and 4 | `#776e65` |
 | Text on 8 and above | `#f9f6f2` |
 | 2 / 4 / 8 / 16 | `#eee4da` / `#ede0c8` / `#f2b179` / `#f59563` |
@@ -57,6 +57,11 @@ Palette from the original board:
 | 1024 / 2048 | `#edc53f` / `#edc22e` |
 | 4096 and above | `#3c3a32` |
 | Buttons | `#8f7a66` |
+| Score `+N` | `rgba(119, 110, 101, 0.9)` |
+
+Those tile colors are the published stylesheet, which is what players see. The Sass source mixes `#edc22e` into `#eee4da`, then mixes an orange or red at 55% for 8, 16, 32, and 64. 4096 and above use `mix(#333, #edc22e, 95%)`, which compiles to `#3c3a32`.
+
+Glow is a gold shadow plus a thin white inner line. Strength is 0 on 2 and 4. Tiles 8 through 64 have no glow. From 128 up the strength is 3/7, 4/7, 5/7, 6/7, and 1 on 2048. The shadow is `0 0 30px 10px` of the lightened gold at strength/1.8, and the inner line is white at strength/3.
 
 Motion matches the original timings:
 

@@ -7,6 +7,7 @@ The crate is not in the tree yet. [v0.1](docs/product-roadmap.md) adds it. Until
 ## Docs
 
 - [Roadmap](docs/product-roadmap.md) — v0.1 through v1.0
+- [Implementation](docs/implementation.md) — every step, in the original order
 - [Game rules](docs/game-rules.md) — behavior the port must match
 - [Architecture](docs/architecture.md) — pure rules crate plus a thin Bevy shell
 - [Git workflow](docs/conventions/git-workflow.md)

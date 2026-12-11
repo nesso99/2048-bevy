@@ -55,9 +55,15 @@ Saved between sessions, in one JSON file:
 - grid, score, won, over, keep-playing
 - best score, updated whenever score exceeds it
 
-On **loss**, delete the in-progress game and keep the best score. On a win that is still waiting for keep-playing, keep the in-progress game so a relaunch shows the win message again. New game deletes the in-progress game.
+On **loss**, delete the in-progress game and keep the best score. On a win that is still waiting for Keep going, keep the in-progress game so a relaunch shows the win message again. New game deletes the in-progress game.
+
+Keep going sets the flag and hides the overlay. It does not write the file. The flag is written on the next move. Quitting after Keep going, before another move, reloads the win overlay.
+
+A resumed game draws through the same score path as a move. The view’s remembered score starts at 0, so a saved score of 100 shows `+100` once on that first draw.
 
 Closing the window is not a loss. The in-progress game remains.
+
+If the winning merge also leaves no legal move, the overlay is **Game over!**, not **You win!**. The loss check runs after the spawn.
 
 ## Input
 

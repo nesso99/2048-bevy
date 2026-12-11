@@ -20,7 +20,7 @@ Play and screen, all required at the tag:
 
 ## v0.1.0 — Rules
 
-A `twenty48` crate on Bevy 0.20. `src/logic.rs` implements the rules except the save file. Scripted random source. Tests cover every worked row, the other three directions, a no-op move, win pause, keep going, and loss. `cargo test` and `cargo clippy -- -D warnings` pass without a display.
+A `twenty48` crate on Bevy 0.20. `src/logic.rs` follows [implementation.md](implementation.md) through the move, spawn, win, and loss steps, except the save file. Scripted random source. Tests cover every worked row, the other three directions, a no-op move, win pause, keep going, loss, and a winning merge that also ends the game (the result is a loss). `cargo test` and `cargo clippy -- -D warnings` pass without a display.
 
 `rust-toolchain.toml` pins stable with rustfmt and clippy. No window required.
 
@@ -38,7 +38,7 @@ The timings in the architecture doc: 100ms slide, new-tile appear, merge pop, sc
 
 ## v0.4.0 — Memory
 
-The save file from the architecture doc, including the in-memory fallback when the file cannot be used.
+The save file from the architecture doc, including the in-memory fallback when the file cannot be used. Keep going is not written until the next move. A resumed positive score shows `+N` once, because the view’s previous score starts at 0.
 
 ## v0.5.0 — Screen
 
