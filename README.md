@@ -1,6 +1,6 @@
 # 2048
 
-A desktop [2048](https://github.com/gabrielecirulli/2048) written in Rust with [Bevy](https://bevy.org) 0.20. **v1.0.0** is the product: every player-facing feature of Gabriele Cirulli’s game, in a desktop window. The version steps in the roadmap are how we get there.
+A desktop [2048](https://github.com/gabrielecirulli/2048), rewritten in Rust with [Bevy](https://bevy.org) 0.20. The code is new. **v1.0.0** matches the original in every corner a desktop window can show: rules, copy, layout, type, color, motion, and the odd edge cases. The version steps are how the rewrite gets there.
 
 The crate is not in the tree yet. [v0.1](docs/product-roadmap.md) adds it. Until then this repository is the plan: rules, architecture, roadmap, and git workflow.
 

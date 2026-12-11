@@ -97,6 +97,7 @@ Each accepted key or swipe changes the grid immediately. The view restarts its s
 | Loss button | Try again |
 | Under the board | **How to play:** Use your **arrow keys** to move the tiles. When two tiles with the same number touch, they **merge into one!** |
 | Credit | Created by Gabriele Cirulli. Based on 1024 by Veewo Studio and conceptually similar to Threes by Asher Vollmer. |
+| Note, under a horizontal rule | The original 2048 by Gabriele Cirulli is at http://git.io/2048. This window is a desktop rewrite of that game. |
 
 A merge that raises the score shows `+N` on the score well, where N is the points just added. It rises and fades over 600ms. The best well does not show it.
 
@@ -104,4 +105,4 @@ A merge that raises the score shows `+N` on the score well, where N is the point
 
 The original game has no undo, no other board size, no sound, no accounts, and no themes. Those stay out.
 
-The website’s “this is the official version” warning, the git.io phone link, and the Apple startup images are the site, not the game. The desktop window does not claim to be that site. The credit line above stays.
+The Apple startup images are iOS home-screen chrome, so the window does not show them. The favicon is the window icon. The note under the how-to-play line is on the page. It links to the original and does not call this window the official site.

@@ -1,6 +1,6 @@
 # Implementation
 
-This is the original game, in the order the source runs. v1.0 follows these steps. Browser polyfills, the Sass build, the Apple startup images, and the “official version” paragraph are not steps of the game.
+This is the original game, in the order the source runs. v1.0 is a Rust and Bevy rewrite that follows these steps and matches every corner the window can show. Browser polyfills and the Sass build are not steps. The Apple startup images have no desktop moment. The note under the board is in [game-rules.md](game-rules.md).
 
 Logic coordinates stay 0-based, `y` downward. The view adds 1 only when it talks about the original CSS cell names.
 
@@ -74,7 +74,7 @@ Wide, when the window is wider than 520px (`500 + 20`):
 - Intro line on the left, line-height 42px. New Game on the right: `#8f7a66`, text `#f9f6f2`, height 40px, line-height 42px, padding 0 20px, radius 3px.
 - Board 40px under that row. Padding 15px, radius 6px, size 500×500, background `#bbada0`. Gap 15px. Cell `(500 - 15 × 5) / 4 = 106.25` px, radius 3px, fill `rgba(238, 228, 218, 0.35)`.
 - Tile drawn size is `ceil(106.25) = 107`. Position of column or row `i` (0-based) is `floor(121.25 × i)`.
-- How to play sits 50px under the board. A horizontal rule uses `#776e65` lightened 40%. The credit line follows the rule.
+- How to play sits 50px under the board. A horizontal rule uses `#776e65` lightened 40%. The note and the credit line follow, with a second rule between them, as on the original page.
 
 Narrow, at 520px and below: column 280px, gap 10px, cell `(280 - 10 × 5) / 4 = 57.5`, drawn tile 58, board margin-top 17px, body text 15px, body margin 20px and side padding 20px, title 27px, default tile text 35px, overlay title 30px with 90px top margin and 30px above the buttons. Intro takes 55% of the row and New Game takes 42%.
 

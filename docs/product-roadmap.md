@@ -1,10 +1,14 @@
 # Product roadmap
 
-**v1.0.0 is the product.** It is a desktop window with every player-facing feature of Gabriele Cirulli’s 2048. The checklist below is the definition of done. v0.1 through v0.5 are build steps toward that window, not a smaller game.
+**v1.0.0 is a rewrite of the whole game in Rust with Bevy.** The Rust is new. What the player sees and what the rules do match Gabriele Cirulli’s 2048 as closely as a desktop window can. v0.1 through v0.5 are build steps toward that window, not a smaller game.
 
-Out of scope, because the original does not have them: undo, a board other than 4×4, sound, accounts, themes, and a web build.
+Every corner of the original page and game is in scope. A corner with no desktop moment is still decided here:
 
-The website’s “official version” warning, the git.io phone link, and the Apple startup images stay on the website. The window keeps the credit line in [game-rules.md](game-rules.md).
+- The favicon becomes the window icon.
+- The Apple startup images are iOS home-screen chrome. The window does not show them.
+- The “official version” paragraph stays on the page, with the wording in [game-rules.md](game-rules.md). It links to the original. It does not say this window is that site.
+
+Out of scope only because the original does not have them: undo, a board other than 4×4, sound, accounts, themes, and a web build.
 
 ## v1.0 checklist
 
@@ -14,7 +18,7 @@ Play and screen, all required at the tag:
 - Keys: arrows, WASD, vim `hjkl`, and `R`. Modifiers block both move and restart.
 - Swipe on the board only, 10px, one pointer, dominant axis.
 - Every move commits immediately. The slide restarts. Input is not locked during the animation.
-- Screen copy in the rules doc, including `+N` on the score.
+- Screen copy in the rules doc, including `+N` on the score, the note that links to the original, and the credit line.
 - Layout, type, color, and motion timings in [architecture.md](architecture.md), including the narrow layout at 520px and the window icon.
 - Save file: best survives a quit, a loss clears the board, a win waiting on Keep going comes back as that win, and a storage failure stays in memory for the session.
 
