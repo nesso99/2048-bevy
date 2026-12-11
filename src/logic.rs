@@ -406,19 +406,43 @@ mod tests {
     }
 
     #[test]
+    fn win_pause_refuses_move_while_not_keep_playing() {
+        let mut g = board_from_rows([[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+        let mut rng = ScriptedRng::new(vec![0.0], vec![0]);
+        assert!(g.move_dir(Direction::Left, &mut rng));
+        assert!(g.won);
+        assert!(!g.keep_playing);
+
+        let cells_before = g.cells;
+        let score_before = g.score;
+        let mut rng2 = ScriptedRng::new(vec![0.0], vec![0]);
+        assert!(!g.move_dir(Direction::Right, &mut rng2));
+        assert_eq!(g.cells, cells_before);
+        assert_eq!(g.score, score_before);
+    }
+
+    #[test]
     fn keep_going_later_2048_does_not_reopen_win() {
         let mut g = board_from_rows([[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
         let mut rng = ScriptedRng::new(vec![0.0], vec![0]);
         g.move_dir(Direction::Left, &mut rng);
         assert!(g.won);
         g.keep_going();
-        assert!(g.keep_playing);
-        // Still playable after keep going.
-        let mut rng2 = ScriptedRng::new(vec![0.0], vec![0]);
-        g.move_dir(Direction::Down, &mut rng2);
         assert!(g.won);
-        // Creating another 2048 does not reset keep_playing; won stays set.
         assert!(g.keep_playing);
+
+        g = board_from_rows([[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+        g.won = true;
+        g.keep_playing = true;
+
+        let mut rng2 = ScriptedRng::new(vec![0.0], vec![0]);
+        assert!(g.move_dir(Direction::Left, &mut rng2));
+        assert!(g.won);
+        assert!(g.keep_playing);
+        assert!(!g.over);
+
+        let mut rng3 = ScriptedRng::new(vec![0.0], vec![0]);
+        assert!(g.move_dir(Direction::Down, &mut rng3));
     }
 
     #[test]
