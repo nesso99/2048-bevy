@@ -453,3 +453,71 @@ fn sync_view(
         n.display = if loss { Display::Flex } else { Display::None };
     }
 }
+
+#[cfg(test)]
+mod keyboard_control_tests {
+    use super::*;
+    use crate::rng::GameRng;
+    use bevy::app::ScheduleRunnerPlugin;
+    use bevy::input::keyboard::KeyCode;
+    use bevy::input::InputPlugin;
+
+    fn keyboard_app(state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.add_plugins(InputPlugin);
+        app.insert_resource(state);
+        app.add_systems(Update, keyboard_controls);
+        app
+    }
+
+    fn press_key(app: &mut App, logical_key: Key, key_code: KeyCode, repeat: bool) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn keyboard_controls_handles_repeated_move_key() {
+        let mut game = Game::new_empty();
+        game.set(3, 0, 2);
+        let mut app = keyboard_app(PlayState {
+            game,
+            rng: GameRng::new(),
+            best: 0,
+        });
+        press_key(&mut app, Key::ArrowLeft, KeyCode::ArrowLeft, true);
+        let state = app.world().resource::<PlayState>();
+        assert_eq!(
+            state.game.get(0, 0),
+            2,
+            "repeat left arrow should move the tile"
+        );
+    }
+
+    #[test]
+    fn keyboard_controls_handles_repeated_restart_key() {
+        let mut game = Game::new_empty();
+        game.set(0, 0, 512);
+        game.score = 1000;
+        let mut app = keyboard_app(PlayState {
+            game,
+            rng: GameRng::new(),
+            best: 0,
+        });
+        press_key(&mut app, Key::Character("R".into()), KeyCode::KeyR, true);
+        let state = app.world().resource::<PlayState>();
+        assert_eq!(state.game.score, 0, "repeat R should restart");
+        let tiles = (0..4)
+            .flat_map(|y| (0..4).map(move |x| state.game.get(x, y)))
+            .filter(|&v| v != 0)
+            .count();
+        assert_eq!(tiles, 2, "repeat R should start a fresh board");
+    }
+}
