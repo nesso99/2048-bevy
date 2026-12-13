@@ -48,7 +48,7 @@ Rules:
 3. **Ship:** update `CHANGELOG.md` on the release branch, open PR `release/x.y.z` → `main`, merge with a **merge commit**, tag `vx.y.z` on `main`, push the tag.
 4. **Clean up:** delete `release/x.y.z` on the remote after the tag exists.
 
-The version sequence is [the roadmap](../product-roadmap.md): 0.1.0, 0.2.0, 0.3.0, 0.4.0, 0.5.0, 1.0.0. This ship stops at 0.5.0. Later versions stay written and are not cut.
+The version sequence is [the roadmap](../product-roadmap.md): 0.1.0, 0.2.0, 0.3.0, 0.4.0, 0.5.0, 1.0.0. This ship stops at 0.4.0. Later versions stay written and are not cut.
 
 ## Hotfix lifecycle
 

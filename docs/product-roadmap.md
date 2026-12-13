@@ -1,6 +1,6 @@
 # Product roadmap
 
-**This ship stops at v0.5.0.** v0.1.0 is tagged. v0.2.0, v0.3.0, v0.4.0, and v0.5.0 still ship. v1.0.0 stays written below and is not started. The repository stays private.
+**This ship stops at v0.4.0.** v0.1.0 is tagged. v0.2.0, v0.3.0, and v0.4.0 still ship. v0.5.0 and v1.0.0 stay written below and are not started. The repository stays private.
 
 **v1.0.0 is the written design for the whole game in Rust with Bevy.** The Rust is new. What the player sees and what the rules do match Gabriele Cirulli’s 2048 as closely as a desktop window can. v0.1 through v0.5 are build steps toward that window, not a smaller game.
 
@@ -48,11 +48,13 @@ The save file from the architecture doc. Boot and a changed move write it. New g
 
 ## v0.5.0 — Screen
 
+Not in this ship.
+
 The wide and narrow layouts, including the scrolling column. Clear Sans Regular and Bold as TTF. The palette, rounded cells, tile text sizes, and glow, with no glow from 4096 up. The intro, `HOW TO PLAY:`, `NOTE:`, the credit links, and the touch swipe. The window icon is the 152px apple-touch icon. Launch clear color `#faf8ef`.
 
 ## v1.0.0 — Release
 
-Not in this ship. The public-repo step below is part of this version, so it does not happen at v0.5.0.
+Not in this ship. The public-repo step below is part of this version, so it does not happen at v0.4.0.
 
 The checklist above, played on Fedora/Wayland: new game, a merge, a no-op slide, a held arrow that repeats, a fast second key during the slide, vim and WASD, a modifier chord that does nothing, `+N`, win, keep going, a no-op after keep going that does not save, loss, quit, and a relaunch that restores best and a mid-game board. A window at 400px wide uses the narrow layout, and the column scrolls. The swipe is checked on a touchscreen.
 
