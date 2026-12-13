@@ -7,7 +7,6 @@ use crate::input::{
 use crate::logic::{Direction, Game};
 use crate::rng::GameRng;
 use bevy::input::keyboard::{Key, KeyboardInput};
-use bevy::input::mouse::MouseButtonInput;
 use bevy::input::ButtonInput;
 use bevy::input::ButtonState;
 use bevy::picking::hover::Hovered;
@@ -23,18 +22,7 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayState>()
             .add_systems(Startup, (setup_window_title, setup_ui))
-            .add_systems(
-                Update,
-                (keyboard_controls, sync_view, log_mouse_button_press),
-            );
-    }
-}
-
-fn log_mouse_button_press(mut reader: MessageReader<MouseButtonInput>) {
-    for event in reader.read() {
-        if event.state == ButtonState::Pressed {
-            eprintln!("mouse button press received");
-        }
+            .add_systems(Update, (keyboard_controls, sync_view));
     }
 }
 
@@ -347,7 +335,6 @@ fn score_well(label: &str, marker: impl Component) -> impl Bundle {
 }
 
 fn new_game_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
-    eprintln!("new_game_activate");
     restart_game(&mut state);
 }
 
@@ -701,11 +688,14 @@ mod button_pointer_tests {
 
     #[test]
     fn new_game_button_restarts_on_pointer_click() {
-        let mut rng = GameRng::new();
-        let before = Game::new_game(&mut rng);
-        let fingerprint = board_fingerprint(&before);
+        let rng = GameRng::new();
+        let mut game = Game::new_empty();
+        game.set(0, 0, 2);
+        game.set(1, 0, 4);
+        game.set(2, 0, 8);
+        game.score = 100;
         let mut app = pointer_test_app(PlayState {
-            game: before,
+            game,
             rng,
             best: 99,
         });
@@ -718,24 +708,23 @@ mod button_pointer_tests {
         pointer_press_release(&mut app, button);
         let state = app.world().resource::<PlayState>();
         assert_eq!(state.best, 99, "restart should keep best score");
+        assert_eq!(state.game.score, 0, "restart should reset score");
         assert_eq!(
             occupied_tiles(&state.game),
             2,
             "restart should deal two tiles"
         );
-        assert_ne!(
-            board_fingerprint(&state.game),
-            fingerprint,
-            "pointer click must restart the board"
-        );
     }
 
     #[test]
     fn try_again_button_restarts_on_pointer_click() {
-        let mut rng = GameRng::new();
-        let mut game = Game::new_game(&mut rng);
+        let rng = GameRng::new();
+        let mut game = Game::new_empty();
+        game.set(0, 0, 2);
+        game.set(1, 0, 4);
+        game.set(2, 0, 8);
+        game.score = 50;
         game.over = true;
-        let fingerprint = board_fingerprint(&game);
         let mut app = pointer_test_app(PlayState {
             game,
             rng,
@@ -750,16 +739,12 @@ mod button_pointer_tests {
         pointer_press_release(&mut app, button);
         let state = app.world().resource::<PlayState>();
         assert_eq!(state.best, 42, "restart should keep best score");
+        assert_eq!(state.game.score, 0, "restart should reset score");
         assert!(!state.game.over, "try again should clear game-over");
         assert_eq!(
             occupied_tiles(&state.game),
             2,
             "restart should deal two tiles"
-        );
-        assert_ne!(
-            board_fingerprint(&state.game),
-            fingerprint,
-            "pointer click must restart the board"
         );
     }
 }
