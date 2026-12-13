@@ -6,11 +6,13 @@ use crate::input::{
 };
 use crate::logic::{Direction, Game};
 use crate::rng::GameRng;
+use bevy::ecs::hierarchy::ChildOf;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonInput;
 use bevy::input::ButtonState;
+use bevy::picking::events::PointerClick;
 use bevy::picking::hover::Hovered;
-use bevy::picking::Pickable;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::{observe, Activate, Button};
@@ -21,6 +23,7 @@ pub struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayState>()
+            .add_observer(pointer_click_restarts_game)
             .add_systems(Startup, (setup_window_title, setup_ui))
             .add_systems(Update, (keyboard_controls, sync_view));
     }
@@ -64,6 +67,9 @@ struct WinButtons;
 
 #[derive(Component)]
 struct LossButtons;
+
+#[derive(Component)]
+struct RestartButton;
 
 fn setup_window_title(mut windows: Query<&mut Window>) {
     for mut window in &mut windows {
@@ -128,7 +134,6 @@ fn styled_button(label: &str) -> impl Bundle {
                 ..default()
             },
             TextColor(srgb("#f9f6f2")),
-            Pickable::IGNORE,
         )],
     )
 }
@@ -178,7 +183,11 @@ fn setup_ui(mut commands: Commands) {
                     },
                     children![
                         text_bundle("Join the numbers and get to the 2048 tile!", 18.0,),
-                        (styled_button("New Game"), observe(new_game_activate),),
+                        (
+                            styled_button("New Game"),
+                            RestartButton,
+                            observe(new_game_activate),
+                        ),
                     ]
                 ),
             ],
@@ -284,7 +293,11 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                             WinButtons,
                             children![
                                 (styled_button("Keep going"), observe(keep_going_activate),),
-                                (styled_button("Try again"), observe(try_again_activate),),
+                                (
+                                    styled_button("Try again"),
+                                    RestartButton,
+                                    observe(try_again_activate),
+                                ),
                             ]
                         ),
                         (
@@ -293,7 +306,11 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                                 ..default()
                             },
                             LossButtons,
-                            children![(styled_button("Try again"), observe(try_again_activate),)],
+                            children![(
+                                styled_button("Try again"),
+                                RestartButton,
+                                observe(try_again_activate),
+                            )],
                         ),
                     ]
                 )],
@@ -348,6 +365,32 @@ fn try_again_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
 
 fn restart_game(state: &mut PlayState) {
     state.game = Game::new_game(&mut state.rng);
+}
+
+fn pointer_click_restarts_game(
+    mut click: On<PointerClick>,
+    buttons: Query<(), With<RestartButton>>,
+    parents: Query<&ChildOf>,
+    mut state: ResMut<PlayState>,
+) {
+    if click.button != PointerButton::Primary {
+        return;
+    }
+    if buttons.get(click.entity).is_ok() {
+        return;
+    }
+    let mut entity = click.entity;
+    loop {
+        if buttons.get(entity).is_ok() {
+            restart_game(&mut state);
+            click.propagate(false);
+            return;
+        }
+        let Ok(parent) = parents.get(entity) else {
+            return;
+        };
+        entity = parent.parent();
+    }
 }
 
 fn keyboard_modifiers(keys: &ButtonInput<Key>) -> Modifiers {
@@ -565,24 +608,40 @@ mod button_pointer_tests {
     use bevy::ecs::hierarchy::ChildOf;
     use bevy::image::ImagePlugin;
     use bevy::input::InputPlugin;
-    use bevy::picking::backend::HitData;
-    use bevy::picking::events::{Pointer, PointerClick, PointerPress};
-    use bevy::picking::pointer::{PointerButton, PointerId};
+    use bevy::picking::backend::{HitData, PointerHits};
+    use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
     use bevy::picking::prelude::DefaultPickingPlugins;
-    use bevy::ui::Pressed;
+    use bevy::picking::PickingSystems;
     use bevy::ui_widgets::ButtonPlugin;
     use bevy::window::{PrimaryWindow, WindowPlugin, WindowRef};
-    use core::time::Duration;
-
-    fn board_fingerprint(game: &Game) -> [u32; 16] {
-        std::array::from_fn(|i| game.get(i % 4, i / 4))
-    }
 
     fn occupied_tiles(game: &Game) -> usize {
-        board_fingerprint(game)
-            .into_iter()
-            .filter(|&v| v != 0)
-            .count()
+        (0..16).filter(|&i| game.get(i % 4, i / 4) != 0).count()
+    }
+
+    fn sentinel_state() -> PlayState {
+        let rng = GameRng::new();
+        let mut game = Game::new_empty();
+        game.set(0, 0, 4);
+        game.set(1, 0, 8);
+        game.set(2, 0, 16);
+        game.set(3, 0, 32);
+        game.score = 48;
+        PlayState {
+            game,
+            rng,
+            best: 77,
+        }
+    }
+
+    fn assert_restarted(state: &PlayState) {
+        assert_eq!(state.best, 77, "restart should keep best score");
+        assert_eq!(state.game.score, 0, "restart should reset score");
+        assert_eq!(
+            occupied_tiles(&state.game),
+            2,
+            "restart should deal two tiles"
+        );
     }
 
     fn pointer_test_app(state: PlayState) -> App {
@@ -596,80 +655,83 @@ mod button_pointer_tests {
             ButtonPlugin,
             DefaultPickingPlugins,
         ));
+        app.add_observer(pointer_click_restarts_game);
         app.insert_resource(state);
         app
     }
 
-    fn label_button_entity(world: &mut World, label: &str) -> Entity {
+    fn label_button_entities(world: &mut World, label: &str) -> (Entity, Entity) {
         for (text_entity, text) in world.query::<(Entity, &Text)>().iter(world) {
             if text.as_str() == label {
-                let parent = world
+                let button = world
                     .get::<ChildOf>(text_entity)
                     .expect("label should have parent")
                     .parent();
-                assert!(world.get::<Button>(parent).is_some());
-                return parent;
+                assert!(world.get::<Button>(button).is_some());
+                return (text_entity, button);
             }
         }
         panic!("button with label {label:?} not found");
     }
 
-    fn text_child_is_not_pickable(world: &World, button: Entity) {
-        let child = world
-            .get::<Children>(button)
-            .and_then(|c| c.first())
-            .copied()
-            .expect("button should have label child");
-        assert_eq!(
-            world.get::<Pickable>(child),
-            Some(&Pickable::IGNORE),
-            "label text must not steal pointer hits from the button"
-        );
+    fn pointer_location(world: &mut World) -> Location {
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window");
+        let target = RenderTarget::Window(WindowRef::Entity(window))
+            .normalize(Some(window))
+            .expect("render target");
+        Location {
+            target,
+            position: Vec2::new(60.0, 20.0),
+        }
     }
 
-    fn pointer_press_release(app: &mut App, button: Entity) {
-        let (window, pointer, hit) = {
-            let world = app.world_mut();
-            let window = world
-                .query_filtered::<Entity, With<PrimaryWindow>>()
-                .single(world)
-                .expect("primary window");
-            let target = RenderTarget::Window(WindowRef::Entity(window))
-                .normalize(Some(window))
-                .expect("render target");
-            let location = bevy::picking::pointer::Location {
-                target,
-                position: Vec2::new(100.0, 100.0),
-            };
-            let pointer = Pointer::new(PointerId::Mouse, location);
-            let hit = HitData::new(window, 0.0, None, None);
-            (window, pointer, hit)
+    #[derive(Resource)]
+    struct InjectedHits(Vec<(Entity, HitData)>);
+
+    fn inject_hits(
+        hits: Option<Res<InjectedHits>>,
+        mut writer: MessageWriter<PointerHits>,
+        window_q: Query<Entity, With<PrimaryWindow>>,
+    ) {
+        let Some(hits) = hits else {
+            return;
+        };
+        let Ok(window) = window_q.single() else {
+            return;
         };
         let _ = window;
-        app.world_mut().commands().trigger(PointerPress {
-            entity: button,
-            pointer: pointer.clone(),
-            button: PointerButton::Primary,
-            hit: hit.clone(),
-            count: 1,
-        });
+        writer.write(PointerHits::new(PointerId::Mouse, hits.0.clone(), 0.5));
+    }
+
+    fn pointer_click_pick(app: &mut App, picks: Vec<(Entity, HitData)>) {
+        app.insert_resource(InjectedHits(picks));
+        app.add_systems(PreUpdate, inject_hits.in_set(PickingSystems::Backend));
         app.update();
-        assert!(
-            app.world().get::<Pressed>(button).is_some(),
-            "press should mark the button pressed"
-        );
-        app.world_mut().commands().trigger(PointerClick {
-            entity: button,
-            pointer,
-            button: PointerButton::Primary,
-            hit,
-            duration: Duration::from_millis(50),
-            count: 1,
-        });
+        let location = pointer_location(app.world_mut());
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location.clone(),
+            PointerAction::Move { delta: Vec2::ZERO },
+        ));
+        app.update();
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location.clone(),
+            PointerAction::Press(PointerButton::Primary),
+        ));
+        app.update();
+        app.world_mut().write_message(PointerInput::new(
+            PointerId::Mouse,
+            location,
+            PointerAction::Release(PointerButton::Primary),
+        ));
         app.update();
     }
 
-    fn spawn_labeled_button(
+    fn spawn_labeled_restart_button(
         commands: &mut Commands,
         label: &str,
         activate: fn(On<Activate>, ResMut<PlayState>),
@@ -682,71 +744,68 @@ mod button_pointer_tests {
                 align_items: AlignItems::Center,
                 ..default()
             },
-            children![(styled_button(label), observe(activate),)],
+            children![(styled_button(label), RestartButton, observe(activate),)],
         ));
     }
 
     #[test]
-    fn new_game_button_restarts_on_pointer_click() {
-        let mut rng = GameRng::new();
-        let before = Game::new_game(&mut rng);
-        let fingerprint = board_fingerprint(&before);
-        let mut app = pointer_test_app(PlayState {
-            game: before,
-            rng,
-            best: 99,
-        });
+    fn new_game_restarts_on_label_pointer_through_picking() {
+        let mut app = pointer_test_app(sentinel_state());
         app.add_systems(Startup, |mut commands: Commands| {
-            spawn_labeled_button(&mut commands, "New Game", new_game_activate);
+            spawn_labeled_restart_button(&mut commands, "New Game", new_game_activate);
         });
         app.update();
-        let button = label_button_entity(app.world_mut(), "New Game");
-        text_child_is_not_pickable(app.world(), button);
-        pointer_press_release(&mut app, button);
-        let state = app.world().resource::<PlayState>();
-        assert_eq!(state.best, 99, "restart should keep best score");
-        assert_eq!(
-            occupied_tiles(&state.game),
-            2,
-            "restart should deal two tiles"
-        );
-        assert_ne!(
-            board_fingerprint(&state.game),
-            fingerprint,
-            "pointer click must restart the board"
-        );
+        let world = app.world_mut();
+        let (label, button) = label_button_entities(world, "New Game");
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window");
+        let hit = HitData::new(window, 0.0, None, None);
+        let _ = button;
+        pointer_click_pick(&mut app, vec![(label, hit)]);
+        assert_restarted(app.world().resource::<PlayState>());
     }
 
     #[test]
-    fn try_again_button_restarts_on_pointer_click() {
-        let mut rng = GameRng::new();
-        let mut game = Game::new_game(&mut rng);
-        game.over = true;
-        let fingerprint = board_fingerprint(&game);
-        let mut app = pointer_test_app(PlayState {
-            game,
-            rng,
-            best: 42,
-        });
+    fn new_game_restarts_on_button_node_pointer_through_picking() {
+        let mut app = pointer_test_app(sentinel_state());
         app.add_systems(Startup, |mut commands: Commands| {
-            spawn_labeled_button(&mut commands, "Try again", try_again_activate);
+            spawn_labeled_restart_button(&mut commands, "New Game", new_game_activate);
         });
         app.update();
-        let button = label_button_entity(app.world_mut(), "Try again");
-        text_child_is_not_pickable(app.world(), button);
-        pointer_press_release(&mut app, button);
+        let world = app.world_mut();
+        let (label, button) = label_button_entities(world, "New Game");
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window");
+        let hit = HitData::new(window, 0.0, None, None);
+        let _ = label;
+        pointer_click_pick(&mut app, vec![(button, hit)]);
+        assert_restarted(app.world().resource::<PlayState>());
+    }
+
+    #[test]
+    fn try_again_restarts_on_label_pointer_through_picking() {
+        let mut state = sentinel_state();
+        state.game.over = true;
+        let mut app = pointer_test_app(state);
+        app.add_systems(Startup, |mut commands: Commands| {
+            spawn_labeled_restart_button(&mut commands, "Try again", try_again_activate);
+        });
+        app.update();
+        let world = app.world_mut();
+        let (label, button) = label_button_entities(world, "Try again");
+        let window = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window");
+        let hit = HitData::new(window, 0.0, None, None);
+        let _ = button;
+        pointer_click_pick(&mut app, vec![(label, hit)]);
         let state = app.world().resource::<PlayState>();
-        assert_eq!(state.best, 42, "restart should keep best score");
+        assert_restarted(state);
         assert!(!state.game.over, "try again should clear game-over");
-        assert_eq!(
-            occupied_tiles(&state.game),
-            2,
-            "restart should deal two tiles"
-        );
-        assert_ne!(
-            board_fingerprint(&state.game),
-            fingerprint,
-            "pointer click must restart the board"
-        );
     }
 }
