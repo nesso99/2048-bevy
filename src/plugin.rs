@@ -7,14 +7,17 @@ use crate::input::{
 use crate::logic::{Direction, Game};
 use crate::rng::GameRng;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseButtonInput;
 use bevy::input::ButtonInput;
 use bevy::input::ButtonState;
 use bevy::picking::hover::Hovered;
+use bevy::picking::input::mouse_pick_events;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use bevy::ui_widgets::{observe, Activate, Button};
-use bevy::window::Window;
+use bevy::window::{CursorMoved, Window, WindowEvent};
+use bevy::winit::EventLoopProxyWrapper;
 
 pub struct GamePlugin;
 
@@ -22,7 +25,30 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayState>()
             .add_systems(Startup, (setup_window_title, setup_ui))
+            .add_systems(
+                First,
+                forward_os_mouse_to_window_events.before(mouse_pick_events),
+            )
             .add_systems(Update, (keyboard_controls, sync_view));
+    }
+}
+
+/// Winit publishes typed messages before `WindowEvent` on each update; without this,
+/// `PointerInputPlugin` never sees mouse presses in headless runs (no `WinitPlugin`).
+fn forward_os_mouse_to_window_events(
+    winit: Option<Res<EventLoopProxyWrapper>>,
+    mut cursor_moved: MessageReader<CursorMoved>,
+    mut mouse_buttons: MessageReader<MouseButtonInput>,
+    mut window_events: MessageWriter<WindowEvent>,
+) {
+    if winit.is_some() {
+        return;
+    }
+    for event in cursor_moved.read() {
+        window_events.write(WindowEvent::CursorMoved(event.clone()));
+    }
+    for event in mouse_buttons.read() {
+        window_events.write(WindowEvent::MouseButtonInput(*event));
     }
 }
 
@@ -748,5 +774,206 @@ mod button_pointer_tests {
             fingerprint,
             "pointer click must restart the board"
         );
+    }
+}
+
+#[cfg(test)]
+mod winit_mouse_button_tests {
+    use super::*;
+    use crate::logic::Game;
+    use bevy::app::ScheduleRunnerPlugin;
+    use bevy::ecs::hierarchy::ChildOf;
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::ui::{ComputedNode, UiGlobalTransform};
+    use bevy::window::Window;
+    use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
+    use bevy::winit::converters::{convert_element_state, convert_mouse_button};
+    use bevy::winit::WinitPlugin;
+    use winit::event::{ElementState, MouseButton as WinitMouseButton};
+
+    fn sentinel_play_state(over: bool) -> PlayState {
+        let rng = GameRng::new();
+        let mut game = Game::new_empty();
+        game.set(0, 0, 2);
+        game.set(1, 0, 4);
+        game.set(2, 0, 8);
+        game.score = 16;
+        game.over = over;
+        PlayState {
+            game,
+            rng,
+            best: 50,
+        }
+    }
+
+    fn headless_game_app(state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .build()
+                .disable::<WinitPlugin>()
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        resolution: WindowResolution::new(800, 600),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+        );
+        app.add_plugins(ScheduleRunnerPlugin::run_once());
+        app.add_plugins(GamePlugin);
+        app.insert_resource(state);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn settle_layout(app: &mut App) {
+        for _ in 0..8 {
+            app.update();
+        }
+    }
+
+    fn primary_window(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .expect("primary window")
+    }
+
+    fn labeled_button_entity(world: &mut World, label: &str) -> Entity {
+        for (text_entity, text) in world.query::<(Entity, &Text)>().iter(world) {
+            if text.as_str() == label {
+                let parent = world
+                    .get::<ChildOf>(text_entity)
+                    .expect("label child")
+                    .parent();
+                assert!(world.get::<Button>(parent).is_some());
+                return parent;
+            }
+        }
+        panic!("button {label:?} not found");
+    }
+
+    fn loss_try_again_button(world: &mut World) -> Entity {
+        let loss_row = world
+            .query_filtered::<Entity, With<LossButtons>>()
+            .single(world)
+            .expect("loss buttons");
+        let children: Vec<Entity> = world
+            .get::<Children>(loss_row)
+            .expect("loss row children")
+            .to_vec();
+        for child in children {
+            if world.get::<Button>(child).is_some() {
+                return child;
+            }
+        }
+        panic!("try again button under loss overlay missing");
+    }
+
+    fn click_position_on_button(world: &mut World, button: Entity) -> Vec2 {
+        let node = world
+            .get::<ComputedNode>(button)
+            .expect("button should be laid out")
+            .clone();
+        let transform = *world
+            .get::<UiGlobalTransform>(button)
+            .expect("button should have global transform");
+        let camera_scale = world
+            .query::<&Camera>()
+            .iter(world)
+            .find_map(|camera| camera.target_scaling_factor())
+            .unwrap_or(1.0);
+        let (width, height, scale_factor) = {
+            let window = world
+                .query_filtered::<&Window, With<PrimaryWindow>>()
+                .single(world)
+                .expect("window");
+            (
+                window.physical_width().max(1),
+                window.physical_height().max(1),
+                window.resolution.scale_factor(),
+            )
+        };
+        for y in (0..height).step_by(8) {
+            for x in (0..width).step_by(8) {
+                let logical = Vec2::new(x as f32, y as f32) / scale_factor;
+                let pointer = logical * camera_scale;
+                if node.contains_point(transform, pointer) {
+                    return logical;
+                }
+            }
+        }
+        panic!("could not find a pointer position on the button");
+    }
+
+    fn inject_winit_cursor_moved(world: &mut World, window: Entity, position: Vec2) {
+        world.write_message(CursorMoved {
+            window,
+            position,
+            delta: Some(Vec2::ZERO),
+        });
+    }
+
+    fn inject_winit_mouse_input(world: &mut World, window: Entity, state: ElementState) {
+        let input = MouseButtonInput {
+            button: convert_mouse_button(WinitMouseButton::Left),
+            state: convert_element_state(state),
+            window,
+        };
+        world.write_message(input);
+    }
+
+    fn winit_click_at(app: &mut App, position: Vec2) {
+        let window = primary_window(app.world_mut());
+        inject_winit_cursor_moved(app.world_mut(), window, position);
+        app.update();
+        inject_winit_mouse_input(app.world_mut(), window, ElementState::Pressed);
+        app.update();
+        inject_winit_mouse_input(app.world_mut(), window, ElementState::Released);
+        app.update();
+    }
+
+    fn occupied_tiles(game: &Game) -> usize {
+        (0..16).filter(|i| game.get(i % 4, i / 4) != 0).count()
+    }
+
+    fn assert_restarted(state: &PlayState, fingerprint: [u32; 16]) {
+        assert_eq!(state.best, 50, "best score should stay");
+        assert_eq!(state.game.score, 0, "score should reset");
+        assert_eq!(occupied_tiles(&state.game), 2, "fresh board has two tiles");
+        assert_ne!(
+            std::array::from_fn(|i| state.game.get(i % 4, i / 4)),
+            fingerprint,
+            "board layout should change after restart"
+        );
+    }
+
+    #[test]
+    fn winit_mouse_button_restarts_new_game() {
+        let before = sentinel_play_state(false);
+        let fingerprint = std::array::from_fn(|i| before.game.get(i % 4, i / 4));
+        let mut app = headless_game_app(before);
+        settle_layout(&mut app);
+        let button = labeled_button_entity(app.world_mut(), "New Game");
+        let center = click_position_on_button(app.world_mut(), button);
+        winit_click_at(&mut app, center);
+        let state = app.world().resource::<PlayState>();
+        assert_restarted(state, fingerprint);
+    }
+
+    #[test]
+    fn winit_mouse_button_restarts_try_again() {
+        let before = sentinel_play_state(true);
+        let fingerprint = std::array::from_fn(|i| before.game.get(i % 4, i / 4));
+        let mut app = headless_game_app(before);
+        settle_layout(&mut app);
+        let button = loss_try_again_button(app.world_mut());
+        let center = click_position_on_button(app.world_mut(), button);
+        winit_click_at(&mut app, center);
+        let state = app.world().resource::<PlayState>();
+        assert!(!state.game.over, "try again clears game over");
+        assert_restarted(state, fingerprint);
     }
 }
