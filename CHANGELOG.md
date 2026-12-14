@@ -4,6 +4,12 @@ Versions are written on the release branch when that version ships. Format follo
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Changed
+
+- Tiles slide from their previous cell. A new tile fades in. A merge pops. The score shows +N. You win and Game over fade in. When a win also ends the game, the overlay is Game over.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
