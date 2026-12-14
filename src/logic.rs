@@ -63,6 +63,28 @@ impl Game {
         game
     }
 
+    pub fn cells(&self) -> [u32; SIZE * SIZE] {
+        self.cells
+    }
+
+    /// Saved tiles are position and value only, so a resume appears instead of sliding.
+    pub fn from_save(
+        cells: [u32; SIZE * SIZE],
+        score: u32,
+        over: bool,
+        won: bool,
+        keep_playing: bool,
+    ) -> Self {
+        Self {
+            cells,
+            sprites: appears(&cells),
+            score,
+            over,
+            won,
+            keep_playing,
+        }
+    }
+
     pub fn sprites(&self) -> &[Sprite] {
         &self.sprites
     }
