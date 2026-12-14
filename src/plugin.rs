@@ -1,10 +1,11 @@
-//! Bevy window and board UI (v0.2).
+//! Bevy window, board UI, and v0.3 tile motion.
 
 use crate::input::{
     key_down_is_actionable, map_key, overlay_message, overlay_visible, GameInput, InputKey,
     Modifiers,
 };
-use crate::logic::{Direction, Game};
+use crate::logic::{Direction, Game, Sprite};
+use crate::motion::{present, present_overlay, present_score, score_delta};
 use crate::rng::GameRng;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonInput;
@@ -12,7 +13,7 @@ use bevy::input::ButtonState;
 use bevy::picking::hover::Hovered;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
-use bevy::text::FontSize;
+use bevy::text::{FontSize, FontWeight};
 use bevy::ui_widgets::{observe, Activate, Button};
 use bevy::window::Window;
 
@@ -21,8 +22,20 @@ pub struct GamePlugin;
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayState>()
+            .init_resource::<MotionClock>()
             .add_systems(Startup, (setup_window_title, setup_ui))
-            .add_systems(Update, (keyboard_controls, sync_view));
+            .add_systems(
+                Update,
+                (
+                    keyboard_controls,
+                    tick_motion,
+                    sync_motion,
+                    animate_motion,
+                    fade_overlay,
+                    sync_view,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -31,21 +44,60 @@ struct PlayState {
     game: Game,
     rng: GameRng,
     best: u32,
+    /// Score the view last drew. Starts at 0 so the first positive score shows +N.
+    seen_score: u32,
+    epoch: u64,
+}
+
+impl PlayState {
+    fn ready(game: Game, rng: GameRng, best: u32) -> Self {
+        Self {
+            game,
+            rng,
+            best,
+            seen_score: 0,
+            epoch: 1,
+        }
+    }
 }
 
 impl Default for PlayState {
     fn default() -> Self {
         let mut rng = GameRng::new();
-        Self {
-            game: Game::new_game(&mut rng),
-            rng,
-            best: 0,
-        }
+        let game = Game::new_game(&mut rng);
+        Self::ready(game, rng, 0)
     }
 }
 
+#[derive(Resource, Default)]
+struct MotionClock {
+    applied_epoch: u64,
+    tile_ms: f32,
+    overlay_ms: f32,
+    overlay_on: bool,
+}
+
 #[derive(Component)]
-struct TileCell(usize);
+struct TileLayer;
+
+#[derive(Component, Clone, Copy)]
+struct TileSprite(Sprite);
+
+#[derive(Component)]
+struct TileLabel;
+
+#[derive(Component)]
+struct ScoreWell;
+
+#[derive(Component)]
+struct BestWell;
+
+#[derive(Component)]
+struct ScoreAddition;
+
+/// `true` on overlay chrome that fades with the veil. New Game stays `false`.
+#[derive(Component)]
+struct FadeSlot(bool);
 
 #[derive(Component)]
 struct ScoreText;
@@ -109,10 +161,11 @@ fn text_bundle(label: &str, size: f32) -> impl Bundle {
     )
 }
 
-fn styled_button(label: &str) -> impl Bundle {
+fn styled_button(label: &str, fades: bool) -> impl Bundle {
     (
         Button,
         Hovered::default(),
+        FadeSlot(fades),
         Node {
             padding: UiRect::axes(px(20.0), px(10.0)),
             justify_content: JustifyContent::Center,
@@ -128,6 +181,7 @@ fn styled_button(label: &str) -> impl Bundle {
                 ..default()
             },
             TextColor(srgb("#f9f6f2")),
+            FadeSlot(fades),
             Pickable::IGNORE,
         )],
     )
@@ -165,7 +219,10 @@ fn setup_ui(mut commands: Commands) {
                                 column_gap: px(8.0),
                                 ..default()
                             },
-                            children![score_well("SCORE", ScoreText), score_well("BEST", BestText),]
+                            children![
+                                (score_well("SCORE", ScoreText), ScoreWell),
+                                (score_well("BEST", BestText), BestWell),
+                            ]
                         ),
                     ]
                 ),
@@ -178,7 +235,7 @@ fn setup_ui(mut commands: Commands) {
                     },
                     children![
                         text_bundle("Join the numbers and get to the 2048 tile!", 18.0,),
-                        (styled_button("New Game"), observe(new_game_activate),),
+                        (styled_button("New Game", false), observe(new_game_activate),),
                     ]
                 ),
             ],
@@ -213,7 +270,7 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                     BackgroundColor(srgb("#bbada0")),
                 ))
                 .with_children(|board| {
-                    for i in 0..16 {
+                    for _ in 0..16 {
                         let (bg, fg) = tile_colors(0);
                         board.spawn((
                             Node {
@@ -225,7 +282,6 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                                 ..default()
                             },
                             BackgroundColor(bg),
-                            TileCell(i),
                             children![(
                                 Text::new(""),
                                 TextFont {
@@ -237,6 +293,16 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                         ));
                     }
                 });
+
+            parent.spawn((
+                Node {
+                    width: percent(100),
+                    height: percent(100),
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+                TileLayer,
+            ));
 
             parent.spawn((
                 Node {
@@ -283,8 +349,14 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                             },
                             WinButtons,
                             children![
-                                (styled_button("Keep going"), observe(keep_going_activate),),
-                                (styled_button("Try again"), observe(try_again_activate),),
+                                (
+                                    styled_button("Keep going", true),
+                                    observe(keep_going_activate),
+                                ),
+                                (
+                                    styled_button("Try again", true),
+                                    observe(try_again_activate),
+                                ),
                             ]
                         ),
                         (
@@ -293,7 +365,10 @@ fn spawn_board_area(commands: &mut Commands) -> Entity {
                                 ..default()
                             },
                             LossButtons,
-                            children![(styled_button("Try again"), observe(try_again_activate),)],
+                            children![(
+                                styled_button("Try again", true),
+                                observe(try_again_activate),
+                            )],
                         ),
                     ]
                 )],
@@ -348,6 +423,7 @@ fn try_again_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
 
 fn restart_game(state: &mut PlayState) {
     state.game = Game::new_game(&mut state.rng);
+    state.epoch = state.epoch.wrapping_add(1);
 }
 
 fn keyboard_modifiers(keys: &ButtonInput<Key>) -> Modifiers {
@@ -399,23 +475,223 @@ fn keyboard_controls(
 }
 
 fn apply_move(state: &mut PlayState, dir: Direction) {
-    if state.game.move_dir(dir, &mut state.rng) && state.game.score > state.best {
-        state.best = state.game.score;
+    if state.game.move_dir(dir, &mut state.rng) {
+        state.epoch = state.epoch.wrapping_add(1);
+        if state.game.score > state.best {
+            state.best = state.game.score;
+        }
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn tick_motion(time: Res<Time>, state: Res<PlayState>, mut clock: ResMut<MotionClock>) {
+    let dt = time.delta_secs() * 1000.0;
+    if clock.applied_epoch == state.epoch {
+        clock.tile_ms += dt;
+    }
+    let show = overlay_visible(&state.game);
+    if show {
+        if !clock.overlay_on {
+            clock.overlay_ms = 0.0;
+            clock.overlay_on = true;
+        }
+        clock.overlay_ms += dt;
+    } else {
+        clock.overlay_on = false;
+        clock.overlay_ms = 0.0;
+    }
+}
+
+fn sync_motion(
+    mut commands: Commands,
+    mut state: ResMut<PlayState>,
+    mut clock: ResMut<MotionClock>,
+    layer: Query<Entity, With<TileLayer>>,
+    tiles: Query<Entity, With<TileSprite>>,
+    pops: Query<Entity, With<ScoreAddition>>,
+    score_well: Query<Entity, With<ScoreWell>>,
+) {
+    if clock.applied_epoch == state.epoch {
+        return;
+    }
+    for entity in tiles.iter() {
+        commands.entity(entity).despawn();
+    }
+    for entity in pops.iter() {
+        commands.entity(entity).despawn();
+    }
+    let sprites = state.game.sprites().to_vec();
+    if let Ok(layer) = layer.single() {
+        commands.entity(layer).with_children(|parent| {
+            for (z, sprite) in sprites.into_iter().enumerate() {
+                parent.spawn(tile_bundle(sprite, z as i32));
+            }
+        });
+    }
+    let delta = score_delta(state.seen_score, state.game.score);
+    state.seen_score = state.game.score;
+    if let Some(delta) = delta {
+        if let Ok(well) = score_well.single() {
+            commands.entity(well).with_children(|parent| {
+                parent.spawn(score_addition(delta));
+            });
+        }
+    }
+    clock.applied_epoch = state.epoch;
+    clock.tile_ms = 0.0;
+}
+
+fn tile_bundle(sprite: Sprite, z: i32) -> impl Bundle {
+    let frame = present(sprite, 0.0);
+    let value = match sprite {
+        Sprite::Slide { value, .. } | Sprite::Appear { value, .. } | Sprite::Pop { value, .. } => {
+            value
+        }
+    };
+    let (bg, fg) = tile_colors(value);
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(frame.left),
+            top: px(frame.top),
+            width: px(106.0),
+            height: px(106.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(3.0)),
+            ..default()
+        },
+        BackgroundColor(bg.with_alpha(frame.alpha)),
+        UiTransform::from_scale(Vec2::splat(frame.scale)),
+        ZIndex(z),
+        TileSprite(sprite),
+        children![(
+            Text::new(value.to_string()),
+            TextFont {
+                font_size: FontSize::Px(35.0),
+                ..default()
+            },
+            TextColor(fg.with_alpha(frame.alpha)),
+            TileLabel,
+        )],
+    )
+}
+
+fn score_addition(delta: u32) -> impl Bundle {
+    let fly = present_score(0.0);
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(30.0),
+            top: px(fly.top),
+            ..default()
+        },
+        Text::new(format!("+{delta}")),
+        TextFont {
+            font_size: FontSize::Px(25.0),
+            weight: FontWeight::BOLD,
+            ..default()
+        },
+        TextColor(score_add_color(fly.alpha)),
+        ScoreAddition,
+    )
+}
+
+fn score_add_color(fade: f32) -> Color {
+    Color::srgba(119.0 / 255.0, 110.0 / 255.0, 101.0 / 255.0, 0.9 * fade)
+}
+
+#[allow(clippy::type_complexity)]
+fn animate_motion(
+    clock: Res<MotionClock>,
+    mut tiles: Query<(
+        &TileSprite,
+        &mut Node,
+        &mut UiTransform,
+        &mut BackgroundColor,
+        &Children,
+    )>,
+    mut labels: Query<&mut TextColor, With<TileLabel>>,
+    mut score: Query<
+        (&mut Node, &mut TextColor),
+        (With<ScoreAddition>, Without<TileSprite>, Without<TileLabel>),
+    >,
+) {
+    for (TileSprite(sprite), mut node, mut transform, mut bg, children) in &mut tiles {
+        let frame = present(*sprite, clock.tile_ms);
+        node.left = px(frame.left);
+        node.top = px(frame.top);
+        transform.scale = Vec2::splat(frame.scale);
+        let value = match *sprite {
+            Sprite::Slide { value, .. }
+            | Sprite::Appear { value, .. }
+            | Sprite::Pop { value, .. } => value,
+        };
+        let (color, fg) = tile_colors(value);
+        *bg = BackgroundColor(color.with_alpha(frame.alpha));
+        if let Some(&child) = children.first() {
+            if let Ok(mut text_color) = labels.get_mut(child) {
+                *text_color = TextColor(fg.with_alpha(frame.alpha));
+            }
+        }
+    }
+    let fly = present_score(clock.tile_ms);
+    for (mut node, mut color) in &mut score {
+        node.top = px(fly.top);
+        *color = TextColor(score_add_color(fly.alpha));
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn fade_overlay(
+    state: Res<PlayState>,
+    clock: Res<MotionClock>,
+    mut panel: Query<&mut BackgroundColor, (With<OverlayPanel>, Without<FadeSlot>)>,
+    mut message: Query<
+        &mut TextColor,
+        (With<OverlayMessage>, Without<FadeSlot>, Without<TileLabel>),
+    >,
+    mut chrome_bg: Query<
+        (&FadeSlot, &mut BackgroundColor),
+        (With<FadeSlot>, Without<OverlayPanel>),
+    >,
+    mut chrome_text: Query<
+        (&FadeSlot, &mut TextColor),
+        (With<FadeSlot>, Without<OverlayMessage>, Without<TileLabel>),
+    >,
+) {
+    let fade = if overlay_visible(&state.game) {
+        present_overlay(clock.overlay_ms)
+    } else {
+        0.0
+    };
+    if let Ok(mut bg) = panel.single_mut() {
+        *bg = BackgroundColor(Color::srgba(
+            238.0 / 255.0,
+            228.0 / 255.0,
+            218.0 / 255.0,
+            0.73 * fade,
+        ));
+    }
+    if let Ok(mut text) = message.single_mut() {
+        *text = TextColor(srgb("#776e65").with_alpha(fade));
+    }
+    let button_bg = srgb("#8f7a66").with_alpha(fade);
+    for (slot, mut bg) in &mut chrome_bg {
+        if slot.0 {
+            *bg = BackgroundColor(button_bg);
+        }
+    }
+    let button_fg = srgb("#f9f6f2").with_alpha(fade);
+    for (slot, mut text) in &mut chrome_text {
+        if slot.0 {
+            *text = TextColor(button_fg);
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
 fn sync_view(
     state: Res<PlayState>,
-    mut tiles: Query<(&TileCell, &mut BackgroundColor, &Children)>,
-    mut tile_text: Query<
-        (&mut Text, &mut TextColor),
-        (
-            Without<ScoreText>,
-            Without<BestText>,
-            Without<OverlayMessage>,
-        ),
-    >,
     mut score: Query<&mut Text, (With<ScoreText>, Without<BestText>, Without<OverlayMessage>)>,
     mut best: Query<&mut Text, (With<BestText>, Without<ScoreText>, Without<OverlayMessage>)>,
     mut overlay: Query<
@@ -447,20 +723,6 @@ fn sync_view(
         ),
     >,
 ) {
-    for (TileCell(i), mut bg, children) in &mut tiles {
-        let x = i % 4;
-        let y = i / 4;
-        let v = state.game.get(x, y);
-        let (color, fg) = tile_colors(v);
-        *bg = BackgroundColor(if v == 0 { srgb("#cdc1b4") } else { color });
-        if let Some(&child) = children.first() {
-            if let Ok((mut label, mut text_color)) = tile_text.get_mut(child) {
-                **label = if v == 0 { String::new() } else { v.to_string() };
-                *text_color = TextColor(fg);
-            }
-        }
-    }
-
     if let Ok(mut t) = score.single_mut() {
         **t = state.game.score.to_string();
     }
@@ -520,11 +782,7 @@ mod keyboard_control_tests {
     fn keyboard_controls_handles_repeated_move_key() {
         let mut game = Game::new_empty();
         game.set(3, 0, 2);
-        let mut app = keyboard_app(PlayState {
-            game,
-            rng: GameRng::new(),
-            best: 0,
-        });
+        let mut app = keyboard_app(PlayState::ready(game, GameRng::new(), 0));
         press_key(&mut app, Key::ArrowLeft, KeyCode::ArrowLeft, true);
         let state = app.world().resource::<PlayState>();
         assert_eq!(
@@ -539,11 +797,7 @@ mod keyboard_control_tests {
         let mut game = Game::new_empty();
         game.set(0, 0, 512);
         game.score = 1000;
-        let mut app = keyboard_app(PlayState {
-            game,
-            rng: GameRng::new(),
-            best: 0,
-        });
+        let mut app = keyboard_app(PlayState::ready(game, GameRng::new(), 0));
         press_key(&mut app, Key::Character("R".into()), KeyCode::KeyR, true);
         let state = app.world().resource::<PlayState>();
         assert_eq!(state.game.score, 0, "repeat R should restart");
@@ -682,7 +936,7 @@ mod button_pointer_tests {
                 align_items: AlignItems::Center,
                 ..default()
             },
-            children![(styled_button(label), observe(activate),)],
+            children![(styled_button(label, false), observe(activate),)],
         ));
     }
 
@@ -694,11 +948,7 @@ mod button_pointer_tests {
         game.set(1, 0, 4);
         game.set(2, 0, 8);
         game.score = 100;
-        let mut app = pointer_test_app(PlayState {
-            game,
-            rng,
-            best: 99,
-        });
+        let mut app = pointer_test_app(PlayState::ready(game, rng, 99));
         app.add_systems(Startup, |mut commands: Commands| {
             spawn_labeled_button(&mut commands, "New Game", new_game_activate);
         });
@@ -725,11 +975,7 @@ mod button_pointer_tests {
         game.set(2, 0, 8);
         game.score = 50;
         game.over = true;
-        let mut app = pointer_test_app(PlayState {
-            game,
-            rng,
-            best: 42,
-        });
+        let mut app = pointer_test_app(PlayState::ready(game, rng, 42));
         app.add_systems(Startup, |mut commands: Commands| {
             spawn_labeled_button(&mut commands, "Try again", try_again_activate);
         });
@@ -746,5 +992,290 @@ mod button_pointer_tests {
             2,
             "restart should deal two tiles"
         );
+    }
+}
+
+#[cfg(test)]
+mod motion_view_tests {
+    use super::*;
+    use crate::logic::{Pos, SpawnRandom};
+    use crate::motion::cell_px;
+    use bevy::app::ScheduleRunnerPlugin;
+    use bevy::ecs::hierarchy::ChildOf;
+    use bevy::text::FontWeight;
+
+    struct FixedRng;
+
+    impl SpawnRandom for FixedRng {
+        fn roll_unit(&mut self) -> f64 {
+            0.0
+        }
+
+        fn pick_empty_index(&mut self, _: usize) -> usize {
+            0
+        }
+    }
+
+    fn px_of(val: Val) -> f32 {
+        match val {
+            Val::Px(n) => n,
+            other => panic!("expected px, got {other:?}"),
+        }
+    }
+
+    fn motion_app(state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.insert_resource(state);
+        app.init_resource::<MotionClock>();
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((Node::default(), TileLayer));
+            commands.spawn((Node::default(), ScoreWell));
+            commands.spawn((Node::default(), BestWell));
+        });
+        app.add_systems(Update, (sync_motion, animate_motion).chain());
+        app
+    }
+
+    fn moved_left() -> Game {
+        let mut game = Game::new_empty();
+        game.set(3, 0, 2);
+        let mut rng = FixedRng;
+        assert!(game.move_dir(Direction::Left, &mut rng));
+        game
+    }
+
+    fn sprites_by_z(world: &mut World) -> Vec<(i32, Sprite, f32, f32, f32)> {
+        let mut rows = Vec::new();
+        let mut query = world.query::<(&TileSprite, &ZIndex, &Node, &UiTransform)>();
+        for (TileSprite(sprite), z, node, transform) in query.iter(world) {
+            rows.push((
+                z.0,
+                *sprite,
+                px_of(node.left),
+                px_of(node.top),
+                transform.scale.x,
+            ));
+        }
+        rows.sort_by_key(|row| row.0);
+        rows
+    }
+
+    #[test]
+    fn view_paints_in_order_and_slides_from_the_logical_cell() {
+        let game = moved_left();
+        let expected = game.sprites().to_vec();
+        let mut app = motion_app(PlayState::ready(game, GameRng::new(), 0));
+        app.update();
+        let rows = sprites_by_z(app.world_mut());
+        assert_eq!(rows.len(), expected.len());
+        for (i, (z, sprite, left, _, scale)) in rows.iter().enumerate() {
+            assert_eq!(*z, i as i32);
+            assert_eq!(*sprite, expected[i]);
+            let frame = present(*sprite, 0.0);
+            assert!((left - frame.left).abs() < 1e-3);
+            assert!((scale - frame.scale).abs() < 1e-3);
+        }
+        assert!(matches!(
+            rows[0].1,
+            Sprite::Slide {
+                from: Pos { x: 3, y: 0 },
+                to: Pos { x: 0, y: 0 },
+                ..
+            }
+        ));
+        assert!((rows[0].2 - cell_px(3.0)).abs() < 1e-3);
+
+        app.world_mut().resource_mut::<MotionClock>().tile_ms = 50.0;
+        app.update();
+        let mid = sprites_by_z(app.world_mut());
+        let mid_left = mid[0].2;
+        assert!((mid_left - cell_px(1.5)).abs() < 1.0);
+        assert!((mid_left - cell_px(0.0)).abs() > 1.0);
+
+        {
+            let mut state = app.world_mut().resource_mut::<PlayState>();
+            apply_move(&mut state, Direction::Right);
+        }
+        app.update();
+        assert_eq!(app.world().resource::<MotionClock>().tile_ms, 0.0);
+        let again = sprites_by_z(app.world_mut());
+        assert!(!again.is_empty());
+        for (_, sprite, left, _, _) in &again {
+            let frame = present(*sprite, 0.0);
+            assert!(
+                (left - frame.left).abs() < 1e-3,
+                "slide restarts at the logical cell"
+            );
+            if let Sprite::Slide { from, .. } = sprite {
+                assert!((left - cell_px(from.x as f32)).abs() < 1e-3);
+            }
+            assert!((left - mid_left).abs() > 1.0);
+        }
+        assert!(again.iter().any(|(_, sprite, _, _, _)| matches!(
+            sprite,
+            Sprite::Slide {
+                value: 2,
+                from: Pos { x: 0, y: 0 },
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn score_addition_is_only_on_the_score_well() {
+        let mut game = Game::new_empty();
+        game.score = 8;
+        let mut app = motion_app(PlayState::ready(game, GameRng::new(), 0));
+        app.update();
+        let world = app.world_mut();
+        let mut additions = world.query::<(Entity, &Text, &TextFont, &Node, &TextColor)>();
+        let found: Vec<_> = additions
+            .iter(world)
+            .filter(|(_, text, _, _, _)| text.as_str().starts_with('+'))
+            .map(|(entity, text, font, node, color)| {
+                (
+                    entity,
+                    text.as_str().to_string(),
+                    font.font_size,
+                    font.weight,
+                    px_of(node.right),
+                    px_of(node.top),
+                    color.0.alpha(),
+                )
+            })
+            .collect();
+        assert_eq!(found.len(), 1);
+        let (entity, label, size, weight, right, top, alpha) = &found[0];
+        assert_eq!(label, "+8");
+        assert_eq!(*size, FontSize::Px(25.0));
+        assert_eq!(*weight, FontWeight::BOLD);
+        assert!((right - 30.0).abs() < 1e-3);
+        assert!((top - 25.0).abs() < 1e-3);
+        assert!((alpha - 0.9).abs() < 1e-3);
+        let parent = world.get::<ChildOf>(*entity).unwrap().parent();
+        assert!(world.get::<ScoreWell>(parent).is_some());
+        assert!(world.get::<BestWell>(parent).is_none());
+
+        app.world_mut().resource_mut::<MotionClock>().tile_ms = 600.0;
+        app.update();
+        let mut tops = app
+            .world_mut()
+            .query::<(&Node, &TextColor, &ScoreAddition)>();
+        let (node, color, _) = tops.single(app.world()).unwrap();
+        assert!((px_of(node.top) - (-50.0)).abs() < 1e-2);
+        assert!(color.0.alpha() < 1e-3);
+
+        {
+            let mut state = app.world_mut().resource_mut::<PlayState>();
+            state.game.score = 12;
+            state.epoch += 1;
+        }
+        app.update();
+        let world = app.world_mut();
+        let mut texts = world.query::<&Text>();
+        let labels: Vec<_> = texts
+            .iter(world)
+            .map(|text| text.as_str().to_string())
+            .filter(|text| text.starts_with('+'))
+            .collect();
+        assert_eq!(labels, vec!["+4".to_string()]);
+    }
+
+    #[test]
+    fn negative_or_zero_delta_shows_no_score_addition() {
+        let mut game = Game::new_empty();
+        game.score = 0;
+        let mut state = PlayState::ready(game, GameRng::new(), 0);
+        state.seen_score = 20;
+        let mut app = motion_app(state);
+        app.update();
+        let mut pops = app.world_mut().query::<&ScoreAddition>();
+        assert_eq!(pops.iter(app.world()).count(), 0);
+        assert_eq!(app.world().resource::<PlayState>().seen_score, 0);
+    }
+
+    #[test]
+    fn overlay_stays_hidden_then_fades_and_prefers_game_over() {
+        let mut game = Game::new_empty();
+        game.over = true;
+        game.won = true;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.insert_resource(PlayState::ready(game, GameRng::new(), 0));
+        app.insert_resource(MotionClock {
+            applied_epoch: 1,
+            tile_ms: 0.0,
+            overlay_ms: 0.0,
+            overlay_on: true,
+        });
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((
+                Node {
+                    display: Display::Flex,
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+                OverlayPanel,
+            ));
+            commands.spawn((Text::new(""), TextColor(Color::WHITE), OverlayMessage));
+            commands.spawn((
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                WinButtons,
+            ));
+            commands.spawn((
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                LossButtons,
+            ));
+        });
+        app.add_systems(Update, (fade_overlay, sync_view).chain());
+        app.update();
+        let message = app
+            .world_mut()
+            .query_filtered::<&Text, With<OverlayMessage>>()
+            .single(app.world())
+            .unwrap()
+            .as_str()
+            .to_string();
+        assert_eq!(message, "Game over!");
+        let panel_alpha = app
+            .world_mut()
+            .query_filtered::<&BackgroundColor, With<OverlayPanel>>()
+            .single(app.world())
+            .unwrap()
+            .0
+            .alpha();
+        assert!(panel_alpha < 1e-3);
+
+        app.world_mut().resource_mut::<MotionClock>().overlay_ms = 2000.0;
+        app.update();
+        let panel_alpha = app
+            .world_mut()
+            .query_filtered::<&BackgroundColor, With<OverlayPanel>>()
+            .single(app.world())
+            .unwrap()
+            .0
+            .alpha();
+        assert!((panel_alpha - 0.73).abs() < 1e-3);
+        let display = app
+            .world_mut()
+            .query_filtered::<&Node, With<LossButtons>>()
+            .single(app.world())
+            .unwrap()
+            .display;
+        let win_display = app
+            .world_mut()
+            .query_filtered::<&Node, With<WinButtons>>()
+            .single(app.world())
+            .unwrap()
+            .display;
+        assert_eq!(display, Display::Flex);
+        assert_eq!(win_display, Display::None);
     }
 }
