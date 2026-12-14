@@ -4,6 +4,12 @@ Versions are written on the release branch when that version ships. Format follo
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- Best score and the in-progress game are saved in `twenty48-bevy/save.json`. Quitting restores the board. A finished game keeps only the best score. A win that is still waiting for Keep going comes back as You win!.
+
 ## [0.3.0] - 2026-12-14
 
 ### Changed
