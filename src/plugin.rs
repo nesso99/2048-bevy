@@ -27,7 +27,7 @@ use bevy::text::{
     Font, FontSize, FontSource, FontWeight, Justify, LineBreak, LineHeight, TextLayout, TextSpan,
     Underline,
 };
-use bevy::ui_widgets::{observe, Activate, Button};
+use bevy::ui_widgets::{observe, Activate, Button, ScrollArea};
 use bevy::window::{CursorIcon, SystemCursorIcon, Window};
 use std::path::PathBuf;
 
@@ -468,6 +468,7 @@ fn spawn_screen(commands: &mut Commands, fonts: &GameFonts, layout: Layout) {
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
+            ScrollArea,
             BackgroundColor(srgb(theme::PAGE)),
             Viewport,
         ))
@@ -2462,7 +2463,13 @@ mod screen_tests {
     use super::*;
     use crate::logic::Pos;
     use bevy::app::ScheduleRunnerPlugin;
+    use bevy::camera::RenderTarget;
     use bevy::ecs::hierarchy::Children;
+    use bevy::input::mouse::{MouseScrollPixelsPerLine, MouseScrollUnit};
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::{Pointer as PickingPointer, PointerScroll};
+    use bevy::picking::pointer::{Location, PointerId};
+    use bevy::ui_widgets::ScrollAreaPlugin;
 
     fn px_of(val: Val) -> f32 {
         match val {
@@ -2473,7 +2480,10 @@ mod screen_tests {
 
     fn screen_app(width: f32, height: f32) -> App {
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.add_plugins((
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_once()),
+            ScrollAreaPlugin,
+        ));
         app.init_resource::<Assets<Font>>();
         let mut window = Window::default();
         window.resolution.set(width, height);
@@ -2525,6 +2535,49 @@ mod screen_tests {
         assert!(urls.contains(&theme::VEEWO));
         assert!(urls.contains(&theme::THREES));
         assert!(world.query::<&HowTo>().iter(world).next().is_some());
+    }
+
+    #[test]
+    fn wheel_scroll_moves_the_column() {
+        let mut app = screen_app(900.0, 800.0);
+        app.init_resource::<MouseScrollPixelsPerLine>();
+        let viewport = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<Viewport>>()
+                .single(world)
+                .unwrap()
+        };
+        assert!(app.world().get::<ScrollArea>(viewport).is_some());
+        {
+            let mut computed = app.world_mut().get_mut::<ComputedNode>(viewport).unwrap();
+            // shortcut: content size is injected because MinimalPlugins skips layout, upgrade when a headless layout pass can prove the column is taller than 800px
+            computed.size.y = 800.0;
+            computed.content_size.y = 2000.0;
+        }
+        let target = RenderTarget::None {
+            size: UVec2::new(900, 800),
+        }
+        .normalize(None)
+        .unwrap();
+        app.world_mut().commands().trigger(PointerScroll {
+            entity: viewport,
+            pointer: PickingPointer::new(
+                PointerId::Mouse,
+                Location {
+                    target,
+                    position: Vec2::ZERO,
+                },
+            ),
+            unit: MouseScrollUnit::Pixel,
+            x: 40.0,
+            y: -80.0,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+        let pos = app.world().get::<ScrollPosition>(viewport).unwrap().0;
+        assert_eq!(pos, Vec2::new(0.0, 80.0));
     }
 
     #[test]
