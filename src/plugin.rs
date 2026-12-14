@@ -1,5 +1,6 @@
 //! Bevy window, board UI, and v0.3 tile motion.
 
+use crate::hook::{HookAction, TestHook};
 use crate::input::{
     key_down_is_actionable, map_key, overlay_message, overlay_visible, GameInput, InputKey,
     Modifiers,
@@ -14,6 +15,7 @@ use bevy::input::ButtonState;
 use bevy::picking::hover::Hovered;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::text::{FontSize, FontWeight};
 use bevy::ui_widgets::{observe, Activate, Button};
 use bevy::window::Window;
@@ -38,6 +40,10 @@ impl Plugin for GamePlugin {
                 )
                     .chain(),
             );
+        if let Some(hook) = TestHook::from_env() {
+            app.insert_resource(hook)
+                .add_systems(Update, test_hook.before(keyboard_controls));
+        }
     }
 }
 
@@ -478,6 +484,28 @@ fn bevy_input_key(key: &Key) -> Option<InputKey> {
         Key::ArrowLeft => Some(InputKey::ArrowLeft),
         Key::ArrowRight => Some(InputKey::ArrowRight),
         _ => None,
+    }
+}
+
+fn test_hook(mut hook: ResMut<TestHook>, mut state: ResMut<PlayState>, mut commands: Commands) {
+    for action in hook.poll() {
+        match action {
+            HookAction::Move(dir) => {
+                apply_move(&mut state, dir);
+                hook.write_state(&state.game, state.best);
+            }
+            HookAction::NewGame => {
+                restart_game(&mut state);
+                hook.write_state(&state.game, state.best);
+            }
+            HookAction::Dump => hook.write_state(&state.game, state.best),
+            HookAction::Frame => {
+                let path = hook.frame_path();
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path));
+            }
+        }
     }
 }
 
@@ -1760,5 +1788,141 @@ mod save_file_tests {
         assert_eq!(occupied(&state.game), 2);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(path.with_extension("json.bad").is_dir());
+    }
+}
+
+#[cfg(test)]
+mod test_hook_tests {
+    use super::*;
+    use crate::rng::GameRng;
+    use bevy::app::ScheduleRunnerPlugin;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("twenty48-hook-{name}-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn hook_app(dir: &std::path::Path, state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.insert_resource(state);
+        app.insert_resource(TestHook::open(dir).unwrap());
+        app.add_systems(Update, test_hook);
+        app
+    }
+
+    fn state_file(dir: &std::path::Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join("state.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn occupied(game: &Game) -> usize {
+        game.cells().into_iter().filter(|cell| *cell != 0).count()
+    }
+
+    #[test]
+    fn dump_writes_grid_score_and_best_without_a_move() {
+        let tmp = Tmp::new("dump");
+        let mut game = Game::new_empty();
+        game.set(1, 0, 8);
+        game.score = 12;
+        let mut app = hook_app(&tmp.0, PlayState::ready(game, GameRng::new(), 30));
+        std::fs::write(tmp.0.join("in"), "dump\nundo\n").unwrap();
+        app.update();
+        let file = state_file(&tmp.0);
+        let grid: Vec<u32> = file["grid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| cell.as_u64().unwrap() as u32)
+            .collect();
+        let state = app.world().resource::<PlayState>();
+        assert_eq!(grid, state.game.cells());
+        assert_eq!(file["score"].as_u64(), Some(12));
+        assert_eq!(file["best"].as_u64(), Some(30));
+        assert_eq!(state.game.get(1, 0), 8);
+    }
+
+    #[test]
+    fn script_and_socket_apply_moves_and_write_state() {
+        let tmp = Tmp::new("play");
+        let mut game = Game::new_empty();
+        game.set(3, 0, 2);
+        game.score = 40;
+        let mut app = hook_app(&tmp.0, PlayState::ready(game, GameRng::new(), 77));
+        std::fs::write(tmp.0.join("in"), "left\nundo\n").unwrap();
+        app.update();
+        {
+            let state = app.world().resource::<PlayState>();
+            assert_eq!(state.game.get(0, 0), 2, "left should slide the tile");
+            assert_eq!(state.game.score, 40);
+            assert_eq!(state.best, 77);
+            let file = state_file(&tmp.0);
+            assert_eq!(file["score"].as_u64(), Some(40));
+            assert_eq!(file["best"].as_u64(), Some(77));
+        }
+        let parked = app.world().resource::<PlayState>().game.cells();
+        app.update();
+        assert_eq!(
+            app.world().resource::<PlayState>().game.cells(),
+            parked,
+            "a later frame must not replay the script"
+        );
+
+        let mut stream = UnixStream::connect(tmp.0.join("sock")).unwrap();
+        stream.write_all(b"new ga").unwrap();
+        stream.flush().unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<PlayState>().game.score, 40);
+
+        stream.write_all(b"me\nframe\n").unwrap();
+        stream.flush().unwrap();
+        app.update();
+        {
+            let state = app.world().resource::<PlayState>();
+            assert_eq!(state.game.score, 0, "new game should reset the score");
+            assert_eq!(state.best, 77, "new game should keep best");
+            assert_eq!(occupied(&state.game), 2);
+            let file = state_file(&tmp.0);
+            assert_eq!(file["score"].as_u64(), Some(0));
+            assert_eq!(file["best"].as_u64(), Some(77));
+            let grid: Vec<u32> = file["grid"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cell| cell.as_u64().unwrap() as u32)
+                .collect();
+            assert_eq!(grid, state.game.cells());
+        }
+        let shots = {
+            let mut query = app.world_mut().query::<&Screenshot>();
+            query.iter(app.world()).count()
+        };
+        assert_eq!(shots, 1, "frame should request one Bevy screenshot");
+        app.update();
+        let shots = {
+            let mut query = app.world_mut().query::<&Screenshot>();
+            query.iter(app.world()).count()
+        };
+        assert_eq!(shots, 1, "frame should not repeat without a new command");
     }
 }
