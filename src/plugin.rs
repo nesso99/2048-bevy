@@ -7,6 +7,7 @@ use crate::input::{
 use crate::logic::{Direction, Game, Sprite};
 use crate::motion::{present, present_overlay, present_score, score_delta};
 use crate::rng::GameRng;
+use crate::save::{self, Loaded};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonInput;
 use bevy::input::ButtonState;
@@ -16,6 +17,7 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, FontWeight};
 use bevy::ui_widgets::{observe, Activate, Button};
 use bevy::window::Window;
+use std::path::PathBuf;
 
 pub struct GamePlugin;
 
@@ -47,25 +49,53 @@ struct PlayState {
     /// Score the view last drew. Starts at 0 so the first positive score shows +N.
     seen_score: u32,
     epoch: u64,
+    /// None when this session stays in memory (unreadable save, or a test).
+    save_path: Option<PathBuf>,
 }
 
 impl PlayState {
-    fn ready(game: Game, rng: GameRng, best: u32) -> Self {
+    fn open(game: Game, rng: GameRng, best: u32, save_path: Option<PathBuf>) -> Self {
         Self {
             game,
             rng,
             best,
             seen_score: 0,
             epoch: 1,
+            save_path,
+        }
+    }
+
+    #[cfg(test)]
+    fn ready(game: Game, rng: GameRng, best: u32) -> Self {
+        Self::open(game, rng, best, None)
+    }
+
+    fn boot(path: PathBuf) -> Self {
+        let mut rng = GameRng::new();
+        match save::load(&path) {
+            Loaded::Game { game, best } => {
+                let best = best.max(game.score);
+                let state = Self::open(game, rng, best, Some(path));
+                persist(&state);
+                state
+            }
+            Loaded::Fresh { best } => {
+                let game = Game::new_game(&mut rng);
+                let state = Self::open(game, rng, best, Some(path));
+                persist(&state);
+                state
+            }
+            Loaded::Memory { best } => {
+                let game = Game::new_game(&mut rng);
+                Self::open(game, rng, best, None)
+            }
         }
     }
 }
 
 impl Default for PlayState {
     fn default() -> Self {
-        let mut rng = GameRng::new();
-        let game = Game::new_game(&mut rng);
-        Self::ready(game, rng, 0)
+        Self::boot(save::save_path())
     }
 }
 
@@ -414,16 +444,21 @@ fn new_game_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
 }
 
 fn keep_going_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
-    state.game.keep_going();
+    keep_going(&mut state);
 }
 
 fn try_again_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
     restart_game(&mut state);
 }
 
+fn keep_going(state: &mut PlayState) {
+    state.game.keep_going();
+}
+
 fn restart_game(state: &mut PlayState) {
     state.game = Game::new_game(&mut state.rng);
     state.epoch = state.epoch.wrapping_add(1);
+    persist(state);
 }
 
 fn keyboard_modifiers(keys: &ButtonInput<Key>) -> Modifiers {
@@ -480,7 +515,21 @@ fn apply_move(state: &mut PlayState, dir: Direction) {
         if state.game.score > state.best {
             state.best = state.game.score;
         }
+        persist(state);
     }
+}
+
+fn persist(state: &PlayState) {
+    let Some(path) = &state.save_path else {
+        return;
+    };
+    let game = if state.game.over {
+        None
+    } else {
+        Some(&state.game)
+    };
+    // I/O failure keeps best and the board in memory for this session (wider than the original, which stops).
+    let _ = save::write(path, state.best, game);
 }
 
 fn tick_motion(time: Res<Time>, state: Res<PlayState>, mut clock: ResMut<MotionClock>) {
@@ -1277,5 +1326,439 @@ mod motion_view_tests {
             .display;
         assert_eq!(display, Display::Flex);
         assert_eq!(win_display, Display::None);
+    }
+}
+
+#[cfg(test)]
+mod save_file_tests {
+    use super::*;
+    use bevy::app::ScheduleRunnerPlugin;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("twenty48-{name}-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> PathBuf {
+            self.0.join("save.json")
+        }
+
+        fn dir(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Unlock<'a>(&'a Path);
+
+    impl Drop for Unlock<'_> {
+        fn drop(&mut self) {
+            let Ok(meta) = std::fs::metadata(self.0) else {
+                return;
+            };
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(self.0, perms);
+        }
+    }
+
+    fn saved(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn occupied(game: &Game) -> usize {
+        game.cells().iter().filter(|&&v| v != 0).count()
+    }
+
+    fn origin(value: u32) -> [u32; 16] {
+        let mut cells = [0; 16];
+        cells[0] = value;
+        cells
+    }
+
+    /// Right slide parks the hole in the corner beside 8 and 16, so a 2 or a 4 both lose.
+    fn loss_board() -> [u32; 16] {
+        [
+            8, 16, 32, 0, 16, 32, 64, 128, 32, 64, 128, 256, 64, 128, 256, 512,
+        ]
+    }
+
+    fn win_over_board() -> [u32; 16] {
+        [
+            512, 256, 512, 256, 1024, 1024, 4, 8, 16, 32, 64, 128, 2, 4, 8, 16,
+        ]
+    }
+
+    fn view_app(state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.insert_resource(state);
+        app.init_resource::<MotionClock>();
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn((Node::default(), TileLayer));
+            commands.spawn((Node::default(), ScoreWell));
+        });
+        app.add_systems(Update, sync_motion);
+        app
+    }
+
+    fn plus_labels(app: &mut App) -> Vec<String> {
+        let world = app.world_mut();
+        let mut query = world.query::<&Text>();
+        query
+            .iter(world)
+            .map(|text| text.as_str().to_string())
+            .filter(|text| text.starts_with('+'))
+            .collect()
+    }
+
+    #[test]
+    fn boot_writes_the_first_deal() {
+        let tmp = Tmp::new("deal");
+        let path = tmp.path();
+        let state = PlayState::boot(path.clone());
+        assert_eq!(occupied(&state.game), 2);
+        assert_eq!(state.game.score, 0);
+        assert_eq!(state.best, 0);
+        let file = saved(&path);
+        assert_eq!(file["bestScore"].as_u64(), Some(0));
+        assert!(file["gameState"].is_object());
+        assert_eq!(file["gameState"]["score"].as_u64(), Some(0));
+        assert!(!file["gameState"]["grid"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn boot_writes_after_restore_and_tiles_appear() {
+        let tmp = Tmp::new("restore");
+        let path = tmp.path();
+        let game = Game::from_save(origin(8), 40, false, false, false);
+        save::write(&path, 10, Some(&game)).unwrap();
+        let mut seeded = std::fs::read(&path).unwrap();
+        seeded.push(b'\n');
+        std::fs::write(&path, &seeded).unwrap();
+
+        let state = PlayState::boot(path.clone());
+        assert_eq!(state.game.cells(), origin(8));
+        assert_eq!(state.game.score, 40);
+        assert_eq!(state.best, 40, "boot stores score when it beats best");
+        assert!(state
+            .game
+            .sprites()
+            .iter()
+            .all(|sprite| matches!(sprite, Sprite::Appear { .. })));
+        let rewritten = std::fs::read(&path).unwrap();
+        assert_ne!(rewritten, seeded);
+        assert_eq!(saved(&path)["bestScore"].as_u64(), Some(40));
+    }
+
+    #[test]
+    fn noop_move_does_not_write() {
+        let tmp = Tmp::new("noop");
+        let path = tmp.path();
+        let game = Game::from_save(origin(2), 0, false, false, false);
+        save::write(&path, 0, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        let parked = std::fs::read(&path).unwrap();
+        apply_move(&mut state, Direction::Left);
+        assert_eq!(state.game.cells(), origin(2));
+        assert_eq!(std::fs::read(&path).unwrap(), parked);
+    }
+
+    #[test]
+    fn changing_move_writes_score_and_best() {
+        let tmp = Tmp::new("move");
+        let path = tmp.path();
+        let mut cells = [0u32; 16];
+        cells[0] = 2;
+        cells[1] = 2;
+        let game = Game::from_save(cells, 0, false, false, false);
+        save::write(&path, 0, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        apply_move(&mut state, Direction::Left);
+        assert_eq!(state.game.get(0, 0), 4);
+        assert_eq!(state.game.score, 4);
+        assert_eq!(state.best, 4);
+        let file = saved(&path);
+        assert_eq!(file["bestScore"].as_u64(), Some(4));
+        assert_eq!(file["gameState"]["score"].as_u64(), Some(4));
+        assert_eq!(file["gameState"]["grid"][0].as_u64(), Some(4));
+    }
+
+    #[test]
+    fn new_game_replaces_the_file_and_keeps_best() {
+        let tmp = Tmp::new("new");
+        let path = tmp.path();
+        let mut cells = [0u32; 16];
+        cells[0] = 512;
+        cells[1] = 256;
+        cells[5] = 128;
+        let game = Game::from_save(cells, 80, false, false, false);
+        save::write(&path, 90, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        restart_game(&mut state);
+        assert_eq!(state.best, 90);
+        assert_eq!(state.game.score, 0);
+        assert_eq!(occupied(&state.game), 2);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.is_empty());
+        let file = saved(&path);
+        assert_eq!(file["bestScore"].as_u64(), Some(90));
+        assert!(file["gameState"].is_object());
+        assert_eq!(file["gameState"]["score"].as_u64(), Some(0));
+        let grid: Vec<u32> = file["gameState"]["grid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| cell.as_u64().unwrap() as u32)
+            .collect();
+        assert_eq!(grid, state.game.cells());
+    }
+
+    #[test]
+    fn loss_deletes_the_game_and_keeps_best() {
+        let tmp = Tmp::new("loss");
+        let path = tmp.path();
+        let game = Game::from_save(loss_board(), 30, false, false, false);
+        save::write(&path, 100, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        apply_move(&mut state, Direction::Right);
+        assert!(state.game.over);
+        assert_eq!(state.game.score, 30);
+        assert_eq!(state.best, 100);
+        let file = saved(&path);
+        assert!(file["gameState"].is_null());
+        assert_eq!(file["bestScore"].as_u64(), Some(100));
+        let again = PlayState::boot(path);
+        assert!(!again.game.over);
+        assert_eq!(occupied(&again.game), 2);
+        assert_eq!(again.best, 100);
+    }
+
+    #[test]
+    fn win_and_over_deletes_the_game() {
+        let tmp = Tmp::new("winover");
+        let path = tmp.path();
+        let game = Game::from_save(win_over_board(), 0, false, false, false);
+        save::write(&path, 0, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        apply_move(&mut state, Direction::Left);
+        assert!(state.game.won);
+        assert!(state.game.over);
+        let file = saved(&path);
+        assert!(file["gameState"].is_null());
+        assert_eq!(file["bestScore"].as_u64(), Some(state.best as u64));
+        let again = PlayState::boot(path);
+        assert!(!again.game.won);
+        assert!(!again.game.over);
+        assert_eq!(occupied(&again.game), 2);
+        assert_eq!(again.best, state.best);
+    }
+
+    #[test]
+    fn keep_going_is_saved_only_by_the_next_changing_move() {
+        let tmp = Tmp::new("keep");
+        let path = tmp.path();
+        let game = Game::from_save(origin(2048), 2048, false, true, false);
+        save::write(&path, 2048, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        assert_eq!(overlay_message(&state.game), Some("You win!"));
+        let parked = std::fs::read(&path).unwrap();
+
+        apply_move(&mut state, Direction::Left);
+        assert_eq!(std::fs::read(&path).unwrap(), parked);
+
+        keep_going(&mut state);
+        assert!(!overlay_visible(&state.game));
+        assert_eq!(std::fs::read(&path).unwrap(), parked);
+
+        let cells = state.game.cells();
+        apply_move(&mut state, Direction::Left);
+        assert_eq!(state.game.cells(), cells);
+        assert!(state.game.keep_playing);
+        assert_eq!(std::fs::read(&path).unwrap(), parked);
+
+        let reloaded = PlayState::boot(path.clone());
+        assert_eq!(overlay_message(&reloaded.game), Some("You win!"));
+        assert!(!reloaded.game.keep_playing);
+        drop(reloaded);
+
+        apply_move(&mut state, Direction::Right);
+        assert!(state.game.keep_playing);
+        assert_eq!(
+            saved(&path)["gameState"]["keepPlaying"].as_bool(),
+            Some(true)
+        );
+        let resumed = PlayState::boot(path);
+        assert!(resumed.game.keep_playing);
+        assert_eq!(overlay_message(&resumed.game), None);
+    }
+
+    #[test]
+    fn closing_keeps_the_in_progress_game() {
+        let tmp = Tmp::new("quit");
+        let path = tmp.path();
+        let state = PlayState::boot(path.clone());
+        let cells = state.game.cells();
+        drop(state);
+        match save::load(&path) {
+            Loaded::Game { game, .. } => {
+                assert_eq!(game.cells(), cells);
+                assert!(!game.over);
+            }
+            other => panic!("quit cleared the game: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resumed_score_shows_plus_once_and_restart_shows_none() {
+        let tmp = Tmp::new("plus");
+        let path = tmp.path();
+        let game = Game::from_save(origin(2), 100, false, false, false);
+        save::write(&path, 100, Some(&game)).unwrap();
+        let state = PlayState::boot(path);
+        assert_eq!(state.seen_score, 0);
+        assert_eq!(state.game.score, 100);
+        let mut app = view_app(state);
+        app.update();
+        assert_eq!(plus_labels(&mut app), vec!["+100".to_string()]);
+        {
+            let world = app.world_mut();
+            let mut tiles = world.query::<&TileSprite>();
+            let sprites: Vec<_> = tiles
+                .iter(world)
+                .map(|TileSprite(sprite)| *sprite)
+                .collect();
+            assert!(!sprites.is_empty());
+            assert!(sprites
+                .iter()
+                .all(|sprite| matches!(sprite, Sprite::Appear { .. })));
+        }
+        app.update();
+        assert_eq!(plus_labels(&mut app), vec!["+100".to_string()]);
+
+        {
+            let mut state = app.world_mut().resource_mut::<PlayState>();
+            assert_eq!(state.seen_score, 100);
+            restart_game(&mut state);
+            assert_eq!(state.seen_score, 100);
+            assert_eq!(state.game.score, 0);
+        }
+        app.update();
+        assert!(plus_labels(&mut app).is_empty());
+        assert_eq!(app.world().resource::<PlayState>().seen_score, 0);
+    }
+
+    #[test]
+    fn unreadable_save_keeps_the_session_in_memory() {
+        let tmp = Tmp::new("unreadable");
+        let path = tmp.path();
+        std::fs::create_dir(&path).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        assert!(state.save_path.is_none());
+        assert_eq!(occupied(&state.game), 2);
+        assert!(path.is_dir());
+        restart_game(&mut state);
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn failed_write_keeps_the_board_in_memory() {
+        let tmp = Tmp::new("ro");
+        let path = tmp.path();
+        let game = Game::from_save(origin(2), 0, false, false, false);
+        save::write(&path, 7, Some(&game)).unwrap();
+        let mut state = PlayState::boot(path.clone());
+        let parked = std::fs::read(&path).unwrap();
+        let before = state.game.cells();
+        let _unlock = Unlock(tmp.dir());
+        let mut perms = std::fs::metadata(tmp.dir()).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(tmp.dir(), perms).unwrap();
+        apply_move(&mut state, Direction::Right);
+        assert_ne!(state.game.cells(), before);
+        assert_eq!(state.best, 7);
+        assert_eq!(std::fs::read(&path).unwrap(), parked);
+    }
+
+    #[test]
+    fn unparseable_file_is_renamed_and_keeps_best() {
+        let tmp = Tmp::new("bad");
+        let path = tmp.path();
+        let original = br#"{"bestScore" : 80, "gameState": {"grid":"#;
+        std::fs::write(&path, original).unwrap();
+        let state = PlayState::boot(path.clone());
+        assert_eq!(state.best, 80);
+        assert_eq!(occupied(&state.game), 2);
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bad")).unwrap(),
+            original
+        );
+        let file = saved(&path);
+        assert_eq!(file["bestScore"].as_u64(), Some(80));
+        assert!(file["gameState"].is_object());
+        assert_eq!(file["gameState"]["score"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn invalid_utf8_is_renamed_and_keeps_best() {
+        let tmp = Tmp::new("utf8");
+        let path = tmp.path();
+        let original = b"\xff{\"bestScore\": 7, \"gameState\":";
+        std::fs::write(&path, original).unwrap();
+        let state = PlayState::boot(path.clone());
+        assert_eq!(state.best, 7);
+        assert_eq!(occupied(&state.game), 2);
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bad")).unwrap(),
+            original
+        );
+        assert_eq!(saved(&path)["bestScore"].as_u64(), Some(7));
+    }
+
+    #[test]
+    fn invalid_game_is_renamed_and_keeps_best() {
+        let tmp = Tmp::new("shape");
+        let path = tmp.path();
+        let original = br#"{"bestScore":15,"gameState":{"grid":"nope"}}"#;
+        std::fs::write(&path, original).unwrap();
+        let state = PlayState::boot(path.clone());
+        assert_eq!(state.best, 15);
+        assert_eq!(occupied(&state.game), 2);
+        assert_eq!(
+            std::fs::read(path.with_extension("json.bad")).unwrap(),
+            original
+        );
+        assert_eq!(saved(&path)["bestScore"].as_u64(), Some(15));
+        assert!(saved(&path)["gameState"].is_object());
+    }
+
+    #[test]
+    fn rejected_file_stays_when_rename_fails() {
+        let tmp = Tmp::new("rename");
+        let path = tmp.path();
+        let original = br#"{"bestScore": 21, "gameState":"#;
+        std::fs::write(&path, original).unwrap();
+        std::fs::create_dir(path.with_extension("json.bad")).unwrap();
+        let state = PlayState::boot(path.clone());
+        assert_eq!(state.best, 21);
+        assert!(state.save_path.is_none());
+        assert_eq!(occupied(&state.game), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(path.with_extension("json.bad").is_dir());
     }
 }
