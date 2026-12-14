@@ -1,22 +1,34 @@
-//! Bevy window, board UI, and v0.3 tile motion.
+//! Bevy window, board UI, and tile motion.
 
+use crate::hook::{HookAction, TestHook};
 use crate::input::{
     key_down_is_actionable, map_key, overlay_message, overlay_visible, GameInput, InputKey,
-    Modifiers,
+    Modifiers, Pointer, Stroke, StrokePhase, StrokeSample,
 };
 use crate::logic::{Direction, Game, Sprite};
 use crate::motion::{present, present_overlay, present_score, score_delta};
 use crate::rng::GameRng;
 use crate::save::{self, Loaded};
+use crate::theme::{self, Block, Layout, Piece};
+use bevy::asset::Assets;
+use bevy::camera::ClearColor;
+use bevy::ecs::hierarchy::ChildSpawnerCommands;
+use bevy::ecs::spawn::SpawnIter;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::input::ButtonInput;
 use bevy::input::ButtonState;
+use bevy::picking::events::PointerClick;
 use bevy::picking::hover::Hovered;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontWeight};
-use bevy::ui_widgets::{observe, Activate, Button};
-use bevy::window::Window;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::text::{
+    Font, FontSize, FontSource, FontWeight, Justify, LineBreak, LineHeight, TextLayout, TextSpan,
+    Underline,
+};
+use bevy::ui_widgets::{observe, Activate, Button, ScrollArea};
+use bevy::window::{CursorIcon, SystemCursorIcon, Window};
 use std::path::PathBuf;
 
 pub struct GamePlugin;
@@ -25,11 +37,19 @@ impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayState>()
             .init_resource::<MotionClock>()
-            .add_systems(Startup, (setup_window_title, setup_ui))
+            .init_resource::<TouchStroke>()
+            .init_resource::<Assets<Font>>()
+            .insert_resource(clear_color())
+            .add_systems(Startup, (configure_window, setup_ui))
             .add_systems(
                 Update,
                 (
+                    reveal_window,
+                    apply_window_icon,
+                    pointer_cursor,
+                    fit_layout,
                     keyboard_controls,
+                    touch_swipe,
                     tick_motion,
                     sync_motion,
                     animate_motion,
@@ -38,6 +58,10 @@ impl Plugin for GamePlugin {
                 )
                     .chain(),
             );
+        if let Some(hook) = TestHook::from_env() {
+            app.insert_resource(hook)
+                .add_systems(Update, test_hook.before(keyboard_controls));
+        }
     }
 }
 
@@ -147,9 +171,145 @@ struct WinButtons;
 #[derive(Component)]
 struct LossButtons;
 
-fn setup_window_title(mut windows: Query<&mut Window>) {
-    for mut window in &mut windows {
-        window.title = "2048".to_string();
+#[derive(Component)]
+struct Viewport;
+
+#[derive(Component)]
+struct Page;
+
+#[derive(Component)]
+struct TitleText;
+
+#[derive(Component)]
+struct Board;
+
+#[derive(Component)]
+struct EmptyCell;
+
+#[derive(Component)]
+struct Footer;
+
+#[derive(Component)]
+struct HowTo;
+
+#[derive(Component)]
+struct NoteBlock;
+
+#[derive(Component)]
+struct CreditBlock;
+
+#[derive(Component)]
+struct RuleLine;
+
+#[derive(Component)]
+struct Link(&'static str);
+
+#[derive(Resource, Clone)]
+struct GameFonts {
+    regular: Handle<Font>,
+    bold: Handle<Font>,
+}
+
+#[derive(Resource, Clone, Copy)]
+struct ScreenLayout(Layout);
+
+#[derive(Resource, Default)]
+struct TouchStroke(Stroke);
+
+/// Window created hidden, titled 2048, near 640×800 logical pixels.
+/// shortcut: Wayland ignores `Window.visible`, so the clear color is the launch stand-in.
+pub fn primary_window() -> Window {
+    let mut window = Window {
+        title: theme::TITLE.to_string(),
+        visible: false,
+        ..default()
+    };
+    window.resolution.set(theme::OPEN_WIDTH, theme::OPEN_HEIGHT);
+    window
+}
+
+pub fn clear_color() -> ClearColor {
+    ClearColor(srgb(theme::PAGE))
+}
+
+fn configure_window(mut commands: Commands, mut windows: Query<(Entity, &mut Window)>) {
+    for (entity, mut window) in &mut windows {
+        window.title = theme::TITLE.to_string();
+        window.visible = false;
+        if (window.width() - 1280.0).abs() < 1.0 && (window.height() - 720.0).abs() < 1.0 {
+            window.resolution.set(theme::OPEN_WIDTH, theme::OPEN_HEIGHT);
+        }
+        commands
+            .entity(entity)
+            .insert(CursorIcon::System(SystemCursorIcon::Default));
+    }
+}
+
+fn reveal_window(mut windows: Query<&mut Window>, mut frames: Local<u32>) {
+    *frames = frames.saturating_add(1);
+    if *frames >= 2 {
+        for mut window in &mut windows {
+            window.visible = true;
+        }
+    }
+}
+
+fn apply_window_icon(mut settled: Local<bool>) {
+    if *settled {
+        return;
+    }
+    let mut ready = false;
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        ready = !windows.windows.is_empty();
+    });
+    if !ready {
+        return;
+    }
+    let Ok(image) = bevy::image::Image::from_buffer(
+        theme::APPLE_TOUCH_ICON,
+        bevy::image::ImageType::Extension("png"),
+        bevy::image::CompressedImageFormats::default(),
+        false,
+        bevy::image::ImageSampler::default(),
+        bevy::asset::RenderAssetUsages::MAIN_WORLD,
+    ) else {
+        *settled = true;
+        return;
+    };
+    let (width, height) = (
+        image.texture_descriptor.size.width,
+        image.texture_descriptor.size.height,
+    );
+    let Some(pixels) = image.data else {
+        *settled = true;
+        return;
+    };
+    let Ok(icon) = winit::window::Icon::from_rgba(pixels, width, height) else {
+        *settled = true;
+        return;
+    };
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        for window in windows.windows.values() {
+            window.set_window_icon(Some(icon.clone()));
+        }
+    });
+    *settled = true;
+}
+
+fn pointer_cursor(
+    buttons: Query<&Hovered, With<Button>>,
+    links: Query<&Hovered, With<Link>>,
+    mut windows: Query<&mut CursorIcon>,
+) {
+    let hot =
+        buttons.iter().any(|hovered| hovered.get()) || links.iter().any(|hovered| hovered.get());
+    let icon = CursorIcon::System(if hot {
+        SystemCursorIcon::Pointer
+    } else {
+        SystemCursorIcon::Default
+    });
+    for mut cursor in &mut windows {
+        *cursor = icon.clone();
     }
 }
 
@@ -162,35 +322,73 @@ fn srgb(hex: &str) -> Color {
 }
 
 fn tile_colors(value: u32) -> (Color, Color) {
-    let (bg, fg) = match value {
-        0 => ("#cdc1b4", "#776e65"),
-        2 => ("#eee4da", "#776e65"),
-        4 => ("#ede0c8", "#776e65"),
-        8 => ("#f2b179", "#f9f6f2"),
-        16 => ("#f59563", "#f9f6f2"),
-        32 => ("#f67c5f", "#f9f6f2"),
-        64 => ("#f65e3b", "#f9f6f2"),
-        128 => ("#edcf72", "#f9f6f2"),
-        256 => ("#edcc61", "#f9f6f2"),
-        512 => ("#edc850", "#f9f6f2"),
-        1024 => ("#edc53f", "#f9f6f2"),
-        2048 => ("#edc22e", "#f9f6f2"),
-        _ => ("#3c3a32", "#f9f6f2"),
+    (srgb(theme::tile_fill(value)), srgb(theme::tile_ink(value)))
+}
+
+fn text_font(fonts: Option<&GameFonts>, bold: bool, size: f32) -> TextFont {
+    let mut font = TextFont {
+        font_size: FontSize::Px(size),
+        ..default()
     };
-    (srgb(bg), srgb(fg))
+    if let Some(fonts) = fonts {
+        font.font = FontSource::Handle(if bold {
+            fonts.bold.clone()
+        } else {
+            fonts.regular.clone()
+        });
+        font.weight = FontWeight::NORMAL;
+    } else if bold {
+        font.weight = FontWeight::BOLD;
+    }
+    font
 }
 
-fn text_bundle(label: &str, size: f32) -> impl Bundle {
-    (
-        Text::new(label),
-        TextFont {
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(srgb("#776e65")),
-    )
+fn layout_of(layout: Option<&ScreenLayout>) -> Layout {
+    layout
+        .map(|screen| screen.0)
+        .unwrap_or(Layout { wide: true })
 }
 
+/// `present` reports wide pixels. Narrow recovers the cell, then uses the published floor grid.
+fn tile_origin(layout: Layout, left: f32, top: f32) -> (f32, f32) {
+    if layout.wide {
+        return (left, top);
+    }
+    let x = (left - 15.0) / 121.0;
+    let y = (top - 15.0) / 121.0;
+    (layout.tile_pos(x), layout.tile_pos(y))
+}
+
+fn tile_chrome(value: u32, fade: f32) -> (BoxShadow, BorderColor, UiRect) {
+    let glow = theme::glow(value);
+    let shadow = match glow.alpha {
+        Some(alpha) => BoxShadow::new(
+            Color::srgba(
+                theme::GLOW.0 / 255.0,
+                theme::GLOW.1 / 255.0,
+                theme::GLOW.2 / 255.0,
+                alpha * fade,
+            ),
+            px(0.0),
+            px(0.0),
+            px(10.0),
+            px(30.0),
+        ),
+        None => BoxShadow(Vec::new()),
+    };
+    // shortcut: BoxShadow has no inset, a 1px border stands in, upgrade if Bevy grows an inset flag.
+    if glow.inset > 0.0 {
+        (
+            shadow,
+            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, glow.inset * fade)),
+            UiRect::all(px(1.0)),
+        )
+    } else {
+        (shadow, BorderColor::all(Color::NONE), UiRect::ZERO)
+    }
+}
+
+#[cfg(test)]
 fn styled_button(label: &str, fades: bool) -> impl Bundle {
     (
         Button,
@@ -217,226 +415,537 @@ fn styled_button(label: &str, fades: bool) -> impl Bundle {
     )
 }
 
-fn setup_ui(mut commands: Commands) {
+fn setup_ui(mut commands: Commands, mut fonts: ResMut<Assets<Font>>, windows: Query<&Window>) {
     commands.spawn(Camera2d);
-
-    let board = spawn_board_area(&mut commands);
-    let page_bg = srgb("#faf8ef");
-    commands
-        .spawn((
-            Node {
-                width: percent(100),
-                height: percent(100),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                padding: UiRect::all(px(24.0)),
-                row_gap: px(16.0),
-                ..default()
-            },
-            BackgroundColor(page_bg),
-            children![
-                (
-                    Node {
-                        width: px(500.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::FlexStart,
-                        ..default()
-                    },
-                    children![
-                        text_bundle("2048", 48.0),
-                        (
-                            Node {
-                                column_gap: px(8.0),
-                                ..default()
-                            },
-                            children![
-                                (score_well("SCORE", ScoreText), ScoreWell),
-                                (score_well("BEST", BestText), BestWell),
-                            ]
-                        ),
-                    ]
-                ),
-                (
-                    Node {
-                        width: px(500.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        ..default()
-                    },
-                    children![
-                        text_bundle("Join the numbers and get to the 2048 tile!", 18.0,),
-                        (styled_button("New Game", false), observe(new_game_activate),),
-                    ]
-                ),
-            ],
-        ))
-        .add_child(board);
+    let faces = GameFonts {
+        regular: fonts.add(Font::from_bytes(theme::CLEAR_SANS_REGULAR.to_vec())),
+        bold: fonts.add(Font::from_bytes(theme::CLEAR_SANS_BOLD.to_vec())),
+    };
+    let width = windows
+        .iter()
+        .next()
+        .map(|window| window.width())
+        .unwrap_or(theme::OPEN_WIDTH);
+    let layout = Layout::from_width(width);
+    commands.insert_resource(faces.clone());
+    commands.insert_resource(ScreenLayout(layout));
+    spawn_screen(&mut commands, &faces, layout);
 }
 
-fn spawn_board_area(commands: &mut Commands) -> Entity {
+fn fit_layout(
+    mut commands: Commands,
+    fonts: Res<GameFonts>,
+    windows: Query<&Window>,
+    mut screen: ResMut<ScreenLayout>,
+    state: Res<PlayState>,
+    mut clock: ResMut<MotionClock>,
+    roots: Query<Entity, With<Viewport>>,
+) {
+    let width = windows
+        .iter()
+        .next()
+        .map(|window| window.width())
+        .unwrap_or(theme::OPEN_WIDTH);
+    let next = Layout::from_width(width);
+    if next.wide == screen.0.wide && roots.iter().next().is_some() {
+        return;
+    }
+    screen.0 = next;
+    for entity in &roots {
+        commands.entity(entity).despawn();
+    }
+    spawn_screen(&mut commands, &fonts, next);
+    clock.applied_epoch = state.epoch.wrapping_sub(1);
+}
+
+fn spawn_screen(commands: &mut Commands, fonts: &GameFonts, layout: Layout) {
+    let column = layout.column();
     commands
         .spawn((
             Node {
-                width: px(500.0),
-                height: px(500.0),
-                position_type: PositionType::Relative,
+                width: percent(100.0),
+                height: percent(100.0),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
-            BackgroundColor(Color::NONE),
+            ScrollArea,
+            BackgroundColor(srgb(theme::PAGE)),
+            Viewport,
         ))
-        .with_children(|parent| {
-            parent
+        .with_children(|viewport| {
+            viewport
                 .spawn((
                     Node {
-                        width: percent(100),
-                        height: percent(100),
-                        flex_wrap: FlexWrap::Wrap,
-                        padding: UiRect::all(px(15.0)),
-                        column_gap: px(15.0),
-                        row_gap: px(15.0),
-                        border_radius: BorderRadius::all(px(6.0)),
-                        ..default()
-                    },
-                    BackgroundColor(srgb("#bbada0")),
-                ))
-                .with_children(|board| {
-                    for _ in 0..16 {
-                        let (bg, fg) = tile_colors(0);
-                        board.spawn((
-                            Node {
-                                width: px(106.0),
-                                height: px(106.0),
-                                justify_content: JustifyContent::Center,
-                                align_items: AlignItems::Center,
-                                border_radius: BorderRadius::all(px(3.0)),
-                                ..default()
-                            },
-                            BackgroundColor(bg),
-                            children![(
-                                Text::new(""),
-                                TextFont {
-                                    font_size: FontSize::Px(35.0),
-                                    ..default()
-                                },
-                                TextColor(fg),
-                            )],
-                        ));
-                    }
-                });
-
-            parent.spawn((
-                Node {
-                    width: percent(100),
-                    height: percent(100),
-                    position_type: PositionType::Absolute,
-                    ..default()
-                },
-                TileLayer,
-            ));
-
-            parent.spawn((
-                Node {
-                    width: percent(100),
-                    height: percent(100),
-                    position_type: PositionType::Absolute,
-                    top: px(0.0),
-                    left: px(0.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(
-                    238.0 / 255.0,
-                    228.0 / 255.0,
-                    218.0 / 255.0,
-                    0.73,
-                )),
-                OverlayPanel,
-                children![(
-                    Node {
+                        width: percent(100.0),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        row_gap: px(16.0),
+                        padding: UiRect::axes(px(layout.pad_x()), px(layout.pad_y())),
                         ..default()
                     },
-                    children![
-                        (
-                            Text::new(""),
-                            TextFont {
-                                font_size: FontSize::Px(48.0),
-                                ..default()
-                            },
-                            TextColor(srgb("#776e65")),
-                            OverlayMessage,
-                        ),
-                        (
-                            Node {
-                                flex_direction: FlexDirection::Row,
-                                column_gap: px(12.0),
-                                display: Display::None,
-                                ..default()
-                            },
-                            WinButtons,
-                            children![
-                                (
-                                    styled_button("Keep going", true),
-                                    observe(keep_going_activate),
-                                ),
-                                (
-                                    styled_button("Try again", true),
-                                    observe(try_again_activate),
-                                ),
-                            ]
-                        ),
-                        (
-                            Node {
-                                display: Display::None,
-                                ..default()
-                            },
-                            LossButtons,
-                            children![(
-                                styled_button("Try again", true),
-                                observe(try_again_activate),
-                            )],
-                        ),
-                    ]
-                )],
-            ));
-        })
-        .id()
+                    Page,
+                ))
+                .with_children(|page| {
+                    spawn_heading(page, fonts, layout, column);
+                    spawn_intro(page, fonts, layout, column);
+                    spawn_board(page, fonts, layout);
+                    spawn_footer(page, fonts, layout, column);
+                });
+        });
 }
 
-fn score_well(label: &str, marker: impl Component) -> impl Bundle {
-    (
+fn spawn_heading(page: &mut ChildSpawnerCommands, fonts: &GameFonts, layout: Layout, column: f32) {
+    page.spawn((
         Node {
-            flex_direction: FlexDirection::Column,
+            width: px(column),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::FlexStart,
+            margin: UiRect::bottom(px(layout.heading_gap())),
+            ..default()
+        },
+        children![
+            (
+                Text::new(theme::TITLE),
+                text_font(Some(fonts), true, layout.title()),
+                LineHeight::Px(layout.title_line()),
+                TextColor(srgb(theme::TEXT)),
+                Node {
+                    margin: UiRect::top(px(layout.title_margin())),
+                    ..default()
+                },
+                TitleText,
+            ),
+            (
+                Node {
+                    column_gap: px(5.0),
+                    ..default()
+                },
+                children![
+                    (score_well("SCORE", layout, fonts, ScoreText), ScoreWell),
+                    (score_well("BEST", layout, fonts, BestText), BestWell),
+                ],
+            ),
+        ],
+    ));
+}
+
+fn spawn_intro(page: &mut ChildSpawnerCommands, fonts: &GameFonts, layout: Layout, column: f32) {
+    let intro_width = if layout.wide {
+        Val::Auto
+    } else {
+        percent(55.0)
+    };
+    let intro_height = if layout.wide {
+        LineHeight::Px(layout.intro_line())
+    } else {
+        LineHeight::RelativeToFont(layout.intro_line())
+    };
+    page.spawn((
+        Node {
+            width: px(column),
+            height: if layout.wide { px(42.0) } else { Val::Auto },
+            justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
-            padding: UiRect::axes(px(25.0), px(15.0)),
+            ..default()
+        },
+        children![
+            (
+                flowing_text(theme::intro(), fonts, layout.body(), intro_height),
+                Node {
+                    width: intro_width,
+                    flex_grow: if layout.wide { 1.0 } else { 0.0 },
+                    ..default()
+                },
+            ),
+            (
+                game_button("New Game", false, fonts, !layout.wide, layout.body()),
+                observe(new_game_activate),
+            ),
+        ],
+    ));
+}
+
+fn flowing_text(
+    pieces: &'static [Piece],
+    fonts: &GameFonts,
+    size: f32,
+    line: LineHeight,
+) -> impl Bundle {
+    let first = pieces[0];
+    let regular = fonts.regular.clone();
+    let bold = fonts.bold.clone();
+    let spans = pieces[1..].to_vec();
+    (
+        Text::new(first.text),
+        text_font(Some(fonts), first.bold, size),
+        TextColor(srgb(theme::TEXT)),
+        line,
+        Children::spawn(SpawnIter(spans.into_iter().map(move |piece| {
+            (
+                TextSpan::new(piece.text),
+                TextFont {
+                    font: FontSource::Handle(if piece.bold {
+                        bold.clone()
+                    } else {
+                        regular.clone()
+                    }),
+                    font_size: FontSize::Px(size),
+                    weight: FontWeight::NORMAL,
+                    ..default()
+                },
+                TextColor(srgb(theme::TEXT)),
+            )
+        }))),
+    )
+}
+
+fn spawn_board(page: &mut ChildSpawnerCommands, fonts: &GameFonts, layout: Layout) {
+    let gap = layout.gap();
+    let empty = Color::srgba(
+        theme::EMPTY.0 / 255.0,
+        theme::EMPTY.1 / 255.0,
+        theme::EMPTY.2 / 255.0,
+        theme::EMPTY.3,
+    );
+    page.spawn((
+        Node {
+            width: px(layout.column()),
+            height: px(layout.column()),
+            margin: UiRect::top(px(layout.board_margin())),
+            position_type: PositionType::Relative,
+            border_radius: BorderRadius::all(px(6.0)),
+            ..default()
+        },
+        BackgroundColor(srgb(theme::BOARD)),
+        Board,
+    ))
+    .with_children(|board| {
+        board
+            .spawn(Node {
+                width: percent(100.0),
+                height: percent(100.0),
+                flex_wrap: FlexWrap::Wrap,
+                padding: UiRect::all(px(gap)),
+                column_gap: px(gap),
+                row_gap: px(gap),
+                ..default()
+            })
+            .with_children(|grid| {
+                for _ in 0..16 {
+                    grid.spawn((
+                        Node {
+                            width: px(layout.cell()),
+                            height: px(layout.cell()),
+                            border_radius: BorderRadius::all(px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(empty),
+                        EmptyCell,
+                    ));
+                }
+            });
+        board.spawn((
+            Node {
+                width: percent(100.0),
+                height: percent(100.0),
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+            TileLayer,
+        ));
+        board.spawn((
+            Node {
+                width: percent(100.0),
+                height: percent(100.0),
+                position_type: PositionType::Absolute,
+                top: px(0.0),
+                left: px(0.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(
+                238.0 / 255.0,
+                228.0 / 255.0,
+                218.0 / 255.0,
+                0.0,
+            )),
+            ZIndex(1000),
+            OverlayPanel,
+            children![
+                (
+                    Text::new(""),
+                    text_font(Some(fonts), true, layout.overlay_font()),
+                    LineHeight::Px(layout.overlay_font()),
+                    TextColor(srgb(theme::TEXT)),
+                    Node {
+                        margin: UiRect::top(px(layout.overlay_margin())),
+                        ..default()
+                    },
+                    OverlayMessage,
+                ),
+                (
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: px(9.0),
+                        margin: UiRect::top(px(layout.overlay_buttons())),
+                        display: Display::None,
+                        ..default()
+                    },
+                    WinButtons,
+                    children![
+                        (
+                            game_button("Keep going", true, fonts, false, layout.body()),
+                            observe(keep_going_activate),
+                        ),
+                        (
+                            game_button("Try again", true, fonts, false, layout.body()),
+                            observe(try_again_activate),
+                        ),
+                    ],
+                ),
+                (
+                    Node {
+                        margin: UiRect::top(px(layout.overlay_buttons())),
+                        display: Display::None,
+                        ..default()
+                    },
+                    LossButtons,
+                    children![(
+                        game_button("Try again", true, fonts, false, layout.body()),
+                        observe(try_again_activate),
+                    )],
+                ),
+            ],
+        ));
+    });
+}
+
+fn spawn_footer(page: &mut ChildSpawnerCommands, fonts: &GameFonts, layout: Layout, column: f32) {
+    let line = LineHeight::RelativeToFont(1.65);
+    page.spawn((
+        Node {
+            width: px(column),
+            flex_direction: FlexDirection::Column,
+            margin: UiRect::top(px(50.0)),
+            ..default()
+        },
+        Footer,
+    ))
+    .with_children(|footer| {
+        for block in theme::footer() {
+            match block {
+                Block::HowTo => {
+                    footer.spawn((
+                        flowing_text(theme::how_to(), fonts, layout.body(), line),
+                        Node {
+                            width: percent(100.0),
+                            ..default()
+                        },
+                        HowTo,
+                    ));
+                }
+                Block::Rule => {
+                    footer.spawn((
+                        Node {
+                            width: percent(100.0),
+                            height: px(1.0),
+                            margin: UiRect {
+                                top: px(20.0),
+                                bottom: px(30.0),
+                                left: px(0.0),
+                                right: px(0.0),
+                            },
+                            ..default()
+                        },
+                        BackgroundColor(srgb(theme::RULE)),
+                        RuleLine,
+                    ));
+                }
+                Block::Note => spawn_linked(footer, theme::note(), fonts, layout.body(), NoteBlock),
+                Block::Credit => {
+                    spawn_linked(footer, theme::credit(), fonts, layout.body(), CreditBlock)
+                }
+            }
+        }
+    });
+}
+
+fn spawn_linked(
+    parent: &mut ChildSpawnerCommands,
+    pieces: &'static [Piece],
+    fonts: &GameFonts,
+    size: f32,
+    marker: impl Component,
+) {
+    parent
+        .spawn((
+            Node {
+                width: percent(100.0),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            },
+            marker,
+        ))
+        .with_children(|row| {
+            for piece in pieces {
+                let text = (
+                    Text::new(piece.text),
+                    text_font(Some(fonts), piece.bold || piece.url.is_some(), size),
+                    TextColor(srgb(theme::TEXT)),
+                    LineHeight::RelativeToFont(1.65),
+                    TextLayout::new(
+                        Justify::Left,
+                        if piece.url.is_some() {
+                            LineBreak::WordOrCharacter
+                        } else {
+                            LineBreak::WordBoundary
+                        },
+                    ),
+                    Node {
+                        max_width: percent(100.0),
+                        ..default()
+                    },
+                );
+                if let Some(url) = piece.url {
+                    row.spawn((
+                        text,
+                        Link(url),
+                        Underline,
+                        Hovered::default(),
+                        observe(open_link),
+                    ));
+                } else {
+                    row.spawn(text);
+                }
+            }
+        });
+}
+
+fn game_button(label: &str, fades: bool, fonts: &GameFonts, fill: bool, size: f32) -> impl Bundle {
+    (
+        Button,
+        Hovered::default(),
+        FadeSlot(fades),
+        Node {
+            height: px(40.0),
+            width: if fill { percent(42.0) } else { Val::Auto },
+            padding: if fill {
+                UiRect::ZERO
+            } else {
+                UiRect::horizontal(px(20.0))
+            },
+            margin: if fill {
+                UiRect::top(px(2.0))
+            } else {
+                UiRect::ZERO
+            },
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
             border_radius: BorderRadius::all(px(3.0)),
             ..default()
         },
-        BackgroundColor(srgb("#bbada0")),
+        BackgroundColor(srgb(theme::BUTTON)),
+        children![(
+            Text::new(label),
+            text_font(Some(fonts), false, size),
+            TextColor(srgb(theme::BUTTON_TEXT)),
+            FadeSlot(fades),
+            Pickable::IGNORE,
+        )],
+    )
+}
+
+fn score_well(
+    label: &str,
+    layout: Layout,
+    fonts: &GameFonts,
+    marker: impl Component,
+) -> impl Bundle {
+    (
+        Node {
+            height: px(55.0),
+            min_width: if layout.wide { Val::Auto } else { px(40.0) },
+            margin: UiRect::top(px(layout.score_margin())),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(px(layout.score_pad_x()), px(15.0)),
+            border_radius: BorderRadius::all(px(3.0)),
+            ..default()
+        },
+        BackgroundColor(srgb(theme::BOARD)),
         children![
             (
                 Text::new(label),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
+                text_font(Some(fonts), true, 13.0),
+                LineHeight::Px(13.0),
+                TextColor(srgb(theme::WELL_LABEL)),
+                TextLayout::new(Justify::Center, LineBreak::NoWrap),
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(10.0),
+                    left: px(0.0),
+                    width: percent(100.0),
                     ..default()
                 },
-                TextColor(srgb("#eee4da")),
             ),
             (
                 Text::new("0"),
-                TextFont {
-                    font_size: FontSize::Px(25.0),
-                    ..default()
-                },
+                text_font(Some(fonts), true, 25.0),
+                LineHeight::Px(25.0),
                 TextColor(Color::WHITE),
                 marker,
             ),
         ],
     )
+}
+
+fn open_link(click: On<PointerClick>, links: Query<&Link>) {
+    let Ok(link) = links.get(click.entity) else {
+        return;
+    };
+    let _ = std::process::Command::new("xdg-open")
+        .arg(link.0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+fn touch_swipe(
+    mut reader: MessageReader<TouchInput>,
+    mut stroke: ResMut<TouchStroke>,
+    mut state: ResMut<PlayState>,
+    board: Query<(&ComputedNode, &UiGlobalTransform), With<Board>>,
+    windows: Query<&Window>,
+) {
+    let Ok((node, transform)) = board.single() else {
+        return;
+    };
+    let scale = windows
+        .iter()
+        .next()
+        .map(|window| window.resolution.scale_factor())
+        .unwrap_or(1.0);
+    for touch in reader.read() {
+        let phase = match touch.phase {
+            TouchPhase::Started => StrokePhase::Start,
+            TouchPhase::Ended => StrokePhase::End,
+            TouchPhase::Canceled => StrokePhase::Cancel,
+            TouchPhase::Moved => continue,
+        };
+        let on_board = node.contains_point(*transform, touch.position * scale);
+        if let Some(dir) = stroke.0.drag(StrokeSample {
+            pointer: Pointer::Touch { id: touch.id },
+            x: touch.position.x,
+            y: touch.position.y,
+            on_board,
+            phase,
+        }) {
+            apply_move(&mut state, dir);
+        }
+    }
 }
 
 fn new_game_activate(_: On<Activate>, mut state: ResMut<PlayState>) {
@@ -478,6 +987,29 @@ fn bevy_input_key(key: &Key) -> Option<InputKey> {
         Key::ArrowLeft => Some(InputKey::ArrowLeft),
         Key::ArrowRight => Some(InputKey::ArrowRight),
         _ => None,
+    }
+}
+
+fn test_hook(mut hook: ResMut<TestHook>, mut state: ResMut<PlayState>, mut commands: Commands) {
+    for action in hook.poll() {
+        match action {
+            HookAction::Move(dir) => {
+                apply_move(&mut state, dir);
+                hook.write_state(&state.game, state.best);
+            }
+            HookAction::NewGame => {
+                restart_game(&mut state);
+                hook.write_state(&state.game, state.best);
+            }
+            HookAction::Dump => hook.write_state(&state.game, state.best),
+            HookAction::Frame => {
+                if let Ok(path) = hook.prepare_frame() {
+                    commands
+                        .spawn(Screenshot::primary_window())
+                        .observe(save_to_disk(path));
+                }
+            }
+        }
     }
 }
 
@@ -550,10 +1082,13 @@ fn tick_motion(time: Res<Time>, state: Res<PlayState>, mut clock: ResMut<MotionC
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_motion(
     mut commands: Commands,
     mut state: ResMut<PlayState>,
     mut clock: ResMut<MotionClock>,
+    screen: Option<Res<ScreenLayout>>,
+    fonts: Option<Res<GameFonts>>,
     layer: Query<Entity, With<TileLayer>>,
     tiles: Query<Entity, With<TileSprite>>,
     pops: Query<Entity, With<ScoreAddition>>,
@@ -568,11 +1103,13 @@ fn sync_motion(
     for entity in pops.iter() {
         commands.entity(entity).despawn();
     }
+    let layout = layout_of(screen.as_deref());
+    let fonts = fonts.as_deref();
     let sprites = state.game.sprites().to_vec();
     if let Ok(layer) = layer.single() {
         commands.entity(layer).with_children(|parent| {
             for (z, sprite) in sprites.into_iter().enumerate() {
-                parent.spawn(tile_bundle(sprite, z as i32));
+                parent.spawn(tile_bundle(sprite, z as i32, layout, fonts));
             }
         });
     }
@@ -581,7 +1118,7 @@ fn sync_motion(
     if let Some(delta) = delta {
         if let Ok(well) = score_well.single() {
             commands.entity(well).with_children(|parent| {
-                parent.spawn(score_addition(delta));
+                parent.spawn(score_addition(delta, fonts));
             });
         }
     }
@@ -589,43 +1126,50 @@ fn sync_motion(
     clock.tile_ms = 0.0;
 }
 
-fn tile_bundle(sprite: Sprite, z: i32) -> impl Bundle {
-    let frame = present(sprite, 0.0);
-    let value = match sprite {
+fn sprite_value(sprite: Sprite) -> u32 {
+    match sprite {
         Sprite::Slide { value, .. } | Sprite::Appear { value, .. } | Sprite::Pop { value, .. } => {
             value
         }
-    };
+    }
+}
+
+fn tile_bundle(sprite: Sprite, z: i32, layout: Layout, fonts: Option<&GameFonts>) -> impl Bundle {
+    let frame = present(sprite, 0.0);
+    let value = sprite_value(sprite);
+    let (left, top) = tile_origin(layout, frame.left, frame.top);
     let (bg, fg) = tile_colors(value);
+    let (shadow, border, border_rect) = tile_chrome(value, frame.alpha);
+    let size = layout.tile();
     (
         Node {
             position_type: PositionType::Absolute,
-            left: px(frame.left),
-            top: px(frame.top),
-            width: px(106.0),
-            height: px(106.0),
+            left: px(left),
+            top: px(top),
+            width: px(size),
+            height: px(size),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             border_radius: BorderRadius::all(px(3.0)),
+            border: border_rect,
             ..default()
         },
         BackgroundColor(bg.with_alpha(frame.alpha)),
+        shadow,
+        border,
         UiTransform::from_scale(Vec2::splat(frame.scale)),
         ZIndex(z),
         TileSprite(sprite),
         children![(
             Text::new(value.to_string()),
-            TextFont {
-                font_size: FontSize::Px(35.0),
-                ..default()
-            },
+            text_font(fonts, true, layout.tile_text(value)),
             TextColor(fg.with_alpha(frame.alpha)),
             TileLabel,
         )],
     )
 }
 
-fn score_addition(delta: u32) -> impl Bundle {
+fn score_addition(delta: u32, fonts: Option<&GameFonts>) -> impl Bundle {
     let fly = present_score(0.0);
     (
         Node {
@@ -635,11 +1179,7 @@ fn score_addition(delta: u32) -> impl Bundle {
             ..default()
         },
         Text::new(format!("+{delta}")),
-        TextFont {
-            font_size: FontSize::Px(25.0),
-            weight: FontWeight::BOLD,
-            ..default()
-        },
+        text_font(fonts, true, 25.0),
         TextColor(score_add_color(fly.alpha)),
         ScoreAddition,
     )
@@ -652,34 +1192,45 @@ fn score_add_color(fade: f32) -> Color {
 #[allow(clippy::type_complexity)]
 fn animate_motion(
     clock: Res<MotionClock>,
+    screen: Option<Res<ScreenLayout>>,
     mut tiles: Query<(
         &TileSprite,
         &mut Node,
         &mut UiTransform,
         &mut BackgroundColor,
+        &mut BoxShadow,
+        &mut BorderColor,
         &Children,
     )>,
-    mut labels: Query<&mut TextColor, With<TileLabel>>,
+    mut labels: Query<(&mut TextColor, &mut TextFont), With<TileLabel>>,
     mut score: Query<
         (&mut Node, &mut TextColor),
         (With<ScoreAddition>, Without<TileSprite>, Without<TileLabel>),
     >,
 ) {
-    for (TileSprite(sprite), mut node, mut transform, mut bg, children) in &mut tiles {
+    let layout = layout_of(screen.as_deref());
+    for (TileSprite(sprite), mut node, mut transform, mut bg, mut shadow, mut border, children) in
+        &mut tiles
+    {
         let frame = present(*sprite, clock.tile_ms);
-        node.left = px(frame.left);
-        node.top = px(frame.top);
+        let (left, top) = tile_origin(layout, frame.left, frame.top);
+        node.left = px(left);
+        node.top = px(top);
+        let size = layout.tile();
+        node.width = px(size);
+        node.height = px(size);
         transform.scale = Vec2::splat(frame.scale);
-        let value = match *sprite {
-            Sprite::Slide { value, .. }
-            | Sprite::Appear { value, .. }
-            | Sprite::Pop { value, .. } => value,
-        };
+        let value = sprite_value(*sprite);
         let (color, fg) = tile_colors(value);
         *bg = BackgroundColor(color.with_alpha(frame.alpha));
+        let (next_shadow, next_border, border_rect) = tile_chrome(value, frame.alpha);
+        node.border = border_rect;
+        *shadow = next_shadow;
+        *border = next_border;
         if let Some(&child) = children.first() {
-            if let Ok(mut text_color) = labels.get_mut(child) {
+            if let Ok((mut text_color, mut font)) = labels.get_mut(child) {
                 *text_color = TextColor(fg.with_alpha(frame.alpha));
+                font.font_size = FontSize::Px(layout.tile_text(value));
             }
         }
     }
@@ -713,16 +1264,22 @@ fn fade_overlay(
     } else {
         0.0
     };
+    let (veil, ink) = if state.game.over {
+        (
+            Color::srgba(238.0 / 255.0, 228.0 / 255.0, 218.0 / 255.0, 0.5 * fade),
+            srgb(theme::TEXT),
+        )
+    } else {
+        (
+            Color::srgba(237.0 / 255.0, 194.0 / 255.0, 46.0 / 255.0, 0.5 * fade),
+            srgb(theme::BUTTON_TEXT),
+        )
+    };
     if let Ok(mut bg) = panel.single_mut() {
-        *bg = BackgroundColor(Color::srgba(
-            238.0 / 255.0,
-            228.0 / 255.0,
-            218.0 / 255.0,
-            0.73 * fade,
-        ));
+        *bg = BackgroundColor(veil);
     }
     if let Ok(mut text) = message.single_mut() {
-        *text = TextColor(srgb("#776e65").with_alpha(fade));
+        *text = TextColor(ink.with_alpha(fade));
     }
     let button_bg = srgb("#8f7a66").with_alpha(fade);
     for (slot, mut bg) in &mut chrome_bg {
@@ -1311,7 +1868,7 @@ mod motion_view_tests {
             .unwrap()
             .0
             .alpha();
-        assert!((panel_alpha - 0.73).abs() < 1e-3);
+        assert!((panel_alpha - 0.5).abs() < 1e-3);
         let display = app
             .world_mut()
             .query_filtered::<&Node, With<LossButtons>>()
@@ -1760,5 +2317,363 @@ mod save_file_tests {
         assert_eq!(occupied(&state.game), 2);
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(path.with_extension("json.bad").is_dir());
+    }
+}
+
+#[cfg(test)]
+mod test_hook_tests {
+    use super::*;
+    use crate::rng::GameRng;
+    use bevy::app::ScheduleRunnerPlugin;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("twenty48-hook-{name}-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn hook_app(dir: &std::path::Path, state: PlayState) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.insert_resource(state);
+        app.insert_resource(TestHook::open(dir).unwrap());
+        app.add_systems(Update, test_hook);
+        app
+    }
+
+    fn state_file(dir: &std::path::Path) -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join("state.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn occupied(game: &Game) -> usize {
+        game.cells().into_iter().filter(|cell| *cell != 0).count()
+    }
+
+    #[test]
+    fn dump_writes_grid_score_and_best_without_a_move() {
+        let tmp = Tmp::new("dump");
+        let mut game = Game::new_empty();
+        game.set(1, 0, 8);
+        game.score = 12;
+        let mut app = hook_app(&tmp.0, PlayState::ready(game, GameRng::new(), 30));
+        std::fs::write(tmp.0.join("in"), "dump\nundo\n").unwrap();
+        app.update();
+        let file = state_file(&tmp.0);
+        let grid: Vec<u32> = file["grid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| cell.as_u64().unwrap() as u32)
+            .collect();
+        let state = app.world().resource::<PlayState>();
+        assert_eq!(grid, state.game.cells());
+        assert_eq!(file["score"].as_u64(), Some(12));
+        assert_eq!(file["best"].as_u64(), Some(30));
+        assert_eq!(state.game.get(1, 0), 8);
+    }
+
+    #[test]
+    fn script_and_socket_apply_moves_and_write_state() {
+        let tmp = Tmp::new("play");
+        let mut game = Game::new_empty();
+        game.set(3, 0, 2);
+        game.score = 40;
+        let mut app = hook_app(&tmp.0, PlayState::ready(game, GameRng::new(), 77));
+        std::fs::write(tmp.0.join("in"), "left\nundo\n").unwrap();
+        app.update();
+        {
+            let state = app.world().resource::<PlayState>();
+            assert_eq!(state.game.get(0, 0), 2, "left should slide the tile");
+            assert_eq!(state.game.score, 40);
+            assert_eq!(state.best, 77);
+            let file = state_file(&tmp.0);
+            assert_eq!(file["score"].as_u64(), Some(40));
+            assert_eq!(file["best"].as_u64(), Some(77));
+        }
+        let parked = app.world().resource::<PlayState>().game.cells();
+        app.update();
+        assert_eq!(
+            app.world().resource::<PlayState>().game.cells(),
+            parked,
+            "a later frame must not replay the script"
+        );
+
+        let mut stream = UnixStream::connect(tmp.0.join("sock")).unwrap();
+        stream.write_all(b"new ga").unwrap();
+        stream.flush().unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<PlayState>().game.score, 40);
+
+        stream.write_all(b"me\nframe\n").unwrap();
+        stream.flush().unwrap();
+        app.update();
+        {
+            let state = app.world().resource::<PlayState>();
+            assert_eq!(state.game.score, 0, "new game should reset the score");
+            assert_eq!(state.best, 77, "new game should keep best");
+            assert_eq!(occupied(&state.game), 2);
+            let file = state_file(&tmp.0);
+            assert_eq!(file["score"].as_u64(), Some(0));
+            assert_eq!(file["best"].as_u64(), Some(77));
+            let grid: Vec<u32> = file["grid"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cell| cell.as_u64().unwrap() as u32)
+                .collect();
+            assert_eq!(grid, state.game.cells());
+        }
+        let shots = {
+            let mut query = app.world_mut().query::<&Screenshot>();
+            query.iter(app.world()).count()
+        };
+        assert_eq!(shots, 1, "frame should request one Bevy screenshot");
+        app.update();
+        let shots = {
+            let mut query = app.world_mut().query::<&Screenshot>();
+            query.iter(app.world()).count()
+        };
+        assert_eq!(shots, 1, "frame should not repeat without a new command");
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+    use crate::logic::Pos;
+    use bevy::app::ScheduleRunnerPlugin;
+    use bevy::camera::RenderTarget;
+    use bevy::ecs::hierarchy::Children;
+    use bevy::input::mouse::{MouseScrollPixelsPerLine, MouseScrollUnit};
+    use bevy::picking::backend::HitData;
+    use bevy::picking::events::{Pointer as PickingPointer, PointerScroll};
+    use bevy::picking::pointer::{Location, PointerId};
+    use bevy::ui_widgets::ScrollAreaPlugin;
+
+    fn px_of(val: Val) -> f32 {
+        match val {
+            Val::Px(n) => n,
+            other => panic!("expected px, got {other:?}"),
+        }
+    }
+
+    fn screen_app(width: f32, height: f32) -> App {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_once()),
+            ScrollAreaPlugin,
+        ));
+        app.init_resource::<Assets<Font>>();
+        let mut window = Window::default();
+        window.resolution.set(width, height);
+        app.world_mut().spawn(window);
+        app.add_systems(Startup, setup_ui);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn wide_page_scrolls_and_keeps_the_copy_order() {
+        let mut app = screen_app(900.0, 900.0);
+        let world = app.world_mut();
+        let viewport = world
+            .query_filtered::<&Node, With<Viewport>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(viewport.overflow, Overflow::scroll_y());
+        let page = world
+            .query_filtered::<&Node, With<Page>>()
+            .single(world)
+            .unwrap();
+        assert!((px_of(page.padding.top) - 80.0).abs() < 1e-3);
+        assert!((px_of(page.padding.left) - 0.0).abs() < 1e-3);
+        let board = world
+            .query_filtered::<&Node, With<Board>>()
+            .single(world)
+            .unwrap();
+        assert!((px_of(board.width) - 500.0).abs() < 1e-3);
+        let title = world
+            .query_filtered::<&TextFont, With<TitleText>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(title.font_size, FontSize::Px(80.0));
+        let footer = world
+            .query_filtered::<Entity, With<Footer>>()
+            .single(world)
+            .unwrap();
+        let children = world.get::<Children>(footer).unwrap().to_vec();
+        assert!(world.get::<HowTo>(children[0]).is_some());
+        assert!(world.get::<RuleLine>(children[1]).is_some());
+        assert!(world.get::<NoteBlock>(children[2]).is_some());
+        assert!(world.get::<RuleLine>(children[3]).is_some());
+        assert!(world.get::<CreditBlock>(children[4]).is_some());
+        let mut links = world.query::<&Link>();
+        let urls: Vec<_> = links.iter(world).map(|link| link.0).collect();
+        assert!(urls.contains(&theme::ORIGINAL));
+        assert!(urls.contains(&theme::CIRULLI));
+        assert!(urls.contains(&theme::VEEWO));
+        assert!(urls.contains(&theme::THREES));
+        assert!(world.query::<&HowTo>().iter(world).next().is_some());
+    }
+
+    #[test]
+    fn wheel_scroll_moves_the_column() {
+        let mut app = screen_app(900.0, 800.0);
+        app.init_resource::<MouseScrollPixelsPerLine>();
+        let viewport = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<Viewport>>()
+                .single(world)
+                .unwrap()
+        };
+        assert!(app.world().get::<ScrollArea>(viewport).is_some());
+        {
+            let mut computed = app.world_mut().get_mut::<ComputedNode>(viewport).unwrap();
+            // shortcut: content size is injected because MinimalPlugins skips layout, upgrade when a headless layout pass can prove the column is taller than 800px
+            computed.size.y = 800.0;
+            computed.content_size.y = 2000.0;
+        }
+        let target = RenderTarget::None {
+            size: UVec2::new(900, 800),
+        }
+        .normalize(None)
+        .unwrap();
+        app.world_mut().commands().trigger(PointerScroll {
+            entity: viewport,
+            pointer: PickingPointer::new(
+                PointerId::Mouse,
+                Location {
+                    target,
+                    position: Vec2::ZERO,
+                },
+            ),
+            unit: MouseScrollUnit::Pixel,
+            x: 40.0,
+            y: -80.0,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+        let pos = app.world().get::<ScrollPosition>(viewport).unwrap().0;
+        assert_eq!(pos, Vec2::new(0.0, 80.0));
+    }
+
+    #[test]
+    fn narrow_page_uses_the_280_column() {
+        let mut app = screen_app(400.0, 800.0);
+        let world = app.world_mut();
+        let board = world
+            .query_filtered::<&Node, With<Board>>()
+            .single(world)
+            .unwrap();
+        assert!((px_of(board.width) - 280.0).abs() < 1e-3);
+        let page = world
+            .query_filtered::<&Node, With<Page>>()
+            .single(world)
+            .unwrap();
+        assert!((px_of(page.padding.left) - 20.0).abs() < 1e-3);
+        let title = world
+            .query_filtered::<&TextFont, With<TitleText>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(title.font_size, FontSize::Px(27.0));
+    }
+
+    #[test]
+    fn window_stays_hidden_until_the_second_frame() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        app.world_mut().spawn(Window::default());
+        app.add_systems(Startup, configure_window);
+        app.add_systems(Update, reveal_window);
+        app.update();
+        let hidden = app
+            .world_mut()
+            .query::<&Window>()
+            .single(app.world())
+            .unwrap();
+        assert!(!hidden.visible);
+        assert_eq!(hidden.title, "2048");
+        assert!((hidden.width() - theme::OPEN_WIDTH).abs() < 1.0);
+        app.update();
+        let shown = app
+            .world_mut()
+            .query::<&Window>()
+            .single(app.world())
+            .unwrap();
+        assert!(shown.visible);
+        let color = clear_color().0.to_srgba();
+        let page = srgb(theme::PAGE).to_srgba();
+        assert!((color.red - page.red).abs() < 1e-4);
+        assert!((color.green - page.green).abs() < 1e-4);
+        assert!((color.blue - page.blue).abs() < 1e-4);
+    }
+
+    #[test]
+    fn glow_is_zero_on_2_absent_until_128_and_gone_after_2048() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_once()));
+        let layout = Layout::from_width(640.0);
+        app.add_systems(Startup, move |mut commands: Commands| {
+            for value in [2, 8, 128, 4096] {
+                commands.spawn(tile_bundle(
+                    Sprite::Pop {
+                        value,
+                        at: Pos { x: 0, y: 0 },
+                    },
+                    0,
+                    layout,
+                    None,
+                ));
+            }
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut tiles = world.query::<(&TileSprite, &BoxShadow, &Node)>();
+        let mut seen = 0;
+        for (TileSprite(sprite), shadow, node) in tiles.iter(world) {
+            seen += 1;
+            let value = sprite_value(*sprite);
+            match value {
+                2 => {
+                    assert_eq!(shadow.0.len(), 1);
+                    assert!(shadow.0[0].color.alpha() < 1e-4);
+                    assert_eq!(node.border, UiRect::ZERO);
+                }
+                8 | 4096 => {
+                    assert!(shadow.0.is_empty(), "{value}");
+                    assert_eq!(node.border, UiRect::ZERO);
+                }
+                128 => {
+                    assert_eq!(shadow.0.len(), 1);
+                    assert!((shadow.0[0].color.alpha() - 0.2381).abs() < 1e-4);
+                    assert_eq!(node.border, UiRect::all(px(1.0)));
+                }
+                other => panic!("unexpected tile {other}"),
+            }
+        }
+        assert_eq!(seen, 4);
     }
 }
