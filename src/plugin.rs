@@ -500,10 +500,11 @@ fn test_hook(mut hook: ResMut<TestHook>, mut state: ResMut<PlayState>, mut comma
             }
             HookAction::Dump => hook.write_state(&state.game, state.best),
             HookAction::Frame => {
-                let path = hook.frame_path();
-                commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(path));
+                if let Ok(path) = hook.prepare_frame() {
+                    commands
+                        .spawn(Screenshot::primary_window())
+                        .observe(save_to_disk(path));
+                }
             }
         }
     }
@@ -1797,6 +1798,7 @@ mod test_hook_tests {
     use crate::rng::GameRng;
     use bevy::app::ScheduleRunnerPlugin;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1811,6 +1813,7 @@ mod test_hook_tests {
                 .join(format!("twenty48-hook-{name}-{n}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             Self(dir)
         }
     }
