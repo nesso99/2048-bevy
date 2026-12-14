@@ -4,6 +4,13 @@ Versions are written on the release branch when that version ships. Format follo
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- The window matches the classic page. Wide above 520px, narrow at 520px and below, and the column scrolls. Clear Sans, the palette, rounded cells, and glow. The how-to, the note, and the credit links. Touch swipe. The 152px icon and launch color `#faf8ef`.
+- An opt-in test hook when `TWENTY48_TEST_HOOK` is set. It stays off otherwise.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added
