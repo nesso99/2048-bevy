@@ -5,5 +5,6 @@ mod motion;
 pub mod plugin;
 mod rng;
 mod save;
+mod theme;
 
 pub use bevy;

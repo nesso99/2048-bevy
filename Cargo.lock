@@ -5358,6 +5358,7 @@ version = "0.5.0"
 dependencies = [
  "bevy",
  "serde_json",
+ "winit",
 ]
 
 [[package]]

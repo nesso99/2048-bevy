@@ -1,4 +1,6 @@
-//! Keyboard mapping for v0.2 (Bevy-free, unit-tested).
+//! Keyboard mapping and touch swipe (Bevy-free, unit-tested).
+
+use std::collections::BTreeSet;
 
 use crate::logic::{Direction, Game};
 
@@ -68,6 +70,98 @@ pub fn overlay_message(game: &Game) -> Option<&'static str> {
         Some("Game over!")
     } else {
         Some("You win!")
+    }
+}
+
+/// Longer axis at or under this many pixels is not a swipe.
+pub const SWIPE_DEAD: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    Mouse,
+    Touch { id: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokePhase {
+    Start,
+    End,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeSample {
+    pub pointer: Pointer,
+    pub x: f32,
+    pub y: f32,
+    pub on_board: bool,
+    pub phase: StrokePhase,
+}
+
+/// Touch stroke. A mouse sample is ignored. The origin stays the first finger's.
+#[derive(Clone, Debug, Default)]
+pub struct Stroke {
+    fingers: BTreeSet<u64>,
+    origin: Option<(f32, f32)>,
+    on_board: bool,
+}
+
+impl Stroke {
+    pub fn drag(&mut self, sample: StrokeSample) -> Option<Direction> {
+        let Pointer::Touch { id } = sample.pointer else {
+            return None;
+        };
+        match sample.phase {
+            StrokePhase::Start => {
+                let first = self.fingers.is_empty();
+                self.fingers.insert(id);
+                if first {
+                    self.origin = Some((sample.x, sample.y));
+                    self.on_board = sample.on_board;
+                }
+                None
+            }
+            StrokePhase::End => {
+                if !self.fingers.remove(&id) || !self.fingers.is_empty() {
+                    return None;
+                }
+                let origin = self.origin.take();
+                let on_board = self.on_board;
+                self.on_board = false;
+                if !on_board {
+                    return None;
+                }
+                let (ox, oy) = origin?;
+                swipe_direction(sample.x - ox, sample.y - oy)
+            }
+            StrokePhase::Cancel => {
+                if self.fingers.remove(&id) && self.fingers.is_empty() {
+                    self.origin = None;
+                    self.on_board = false;
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Equal axes over the dead zone are vertical. +x right, −x left, +y down, −y up.
+pub fn swipe_direction(dx: f32, dy: f32) -> Option<Direction> {
+    let ax = dx.abs();
+    let ay = dy.abs();
+    if ax.max(ay) <= SWIPE_DEAD {
+        return None;
+    }
+    if ax == ay || ay > ax {
+        Some(if dy >= 0.0 {
+            Direction::Down
+        } else {
+            Direction::Up
+        })
+    } else if dx > 0.0 {
+        Some(Direction::Right)
+    } else {
+        Some(Direction::Left)
     }
 }
 
@@ -222,5 +316,96 @@ mod tests {
         g.won = true;
         g.keep_playing = true;
         assert_eq!(overlay_message(&g), None);
+    }
+
+    fn touch(id: u64, x: f32, y: f32, on_board: bool, phase: StrokePhase) -> StrokeSample {
+        StrokeSample {
+            pointer: Pointer::Touch { id },
+            x,
+            y,
+            on_board,
+            phase,
+        }
+    }
+
+    #[test]
+    fn mouse_drag_is_not_a_swipe() {
+        let mut stroke = Stroke::default();
+        let sample = StrokeSample {
+            pointer: Pointer::Mouse,
+            x: 40.0,
+            y: 0.0,
+            on_board: true,
+            phase: StrokePhase::End,
+        };
+        assert_eq!(stroke.drag(sample), None);
+    }
+
+    #[test]
+    fn touch_on_the_board_swipes_and_a_short_or_off_board_stroke_does_not() {
+        let mut stroke = Stroke::default();
+        assert_eq!(
+            stroke.drag(touch(1, 0.0, 0.0, true, StrokePhase::Start)),
+            None
+        );
+        assert_eq!(
+            stroke.drag(touch(1, 40.0, 0.0, true, StrokePhase::End)),
+            Some(Direction::Right)
+        );
+
+        assert_eq!(
+            stroke.drag(touch(1, 0.0, 0.0, false, StrokePhase::Start)),
+            None
+        );
+        assert_eq!(
+            stroke.drag(touch(1, 40.0, 0.0, false, StrokePhase::End)),
+            None
+        );
+
+        assert_eq!(
+            stroke.drag(touch(1, 0.0, 0.0, true, StrokePhase::Start)),
+            None
+        );
+        assert_eq!(
+            stroke.drag(touch(1, 10.0, 10.0, false, StrokePhase::End)),
+            None
+        );
+        assert_eq!(swipe_direction(10.1, 0.0), Some(Direction::Right));
+        assert_eq!(swipe_direction(20.0, 20.0), Some(Direction::Down));
+        assert_eq!(swipe_direction(-15.0, -15.0), Some(Direction::Up));
+        assert_eq!(swipe_direction(20.0, -20.0), Some(Direction::Up));
+        assert_eq!(swipe_direction(-20.0, 20.0), Some(Direction::Down));
+        assert_eq!(swipe_direction(-30.0, 0.0), Some(Direction::Left));
+        assert_eq!(swipe_direction(0.0, 30.0), Some(Direction::Down));
+        assert_eq!(swipe_direction(0.0, -30.0), Some(Direction::Up));
+    }
+
+    #[test]
+    fn second_finger_does_not_cancel_and_the_last_lift_measures_from_the_first_start() {
+        let mut stroke = Stroke::default();
+        stroke.drag(touch(1, 0.0, 0.0, true, StrokePhase::Start));
+        stroke.drag(touch(2, 5.0, 0.0, false, StrokePhase::Start));
+        assert_eq!(
+            stroke.drag(touch(1, 30.0, 0.0, false, StrokePhase::End)),
+            None
+        );
+        assert_eq!(
+            stroke.drag(touch(2, 0.0, 40.0, false, StrokePhase::End)),
+            Some(Direction::Down)
+        );
+    }
+
+    #[test]
+    fn canceled_last_finger_does_not_move() {
+        let mut stroke = Stroke::default();
+        stroke.drag(touch(1, 0.0, 0.0, true, StrokePhase::Start));
+        assert_eq!(
+            stroke.drag(touch(1, 40.0, 0.0, true, StrokePhase::Cancel)),
+            None
+        );
+        assert_eq!(
+            stroke.drag(touch(1, 40.0, 0.0, true, StrokePhase::End)),
+            None
+        );
     }
 }
