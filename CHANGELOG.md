@@ -4,6 +4,12 @@ Versions are written on the release branch when that version ships. Format follo
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-15
+
+### Added
+
+- Fedora build and run notes. This is the release. The window thanks Gabriele Cirulli and links to the original.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
