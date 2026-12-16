@@ -4,6 +4,12 @@ Versions are written on the release branch when that version ships. Format follo
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-16
+
+### Fixed
+
+- The game builds and runs on Windows. The test hook stays off there.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added
