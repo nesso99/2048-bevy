@@ -1,6 +1,6 @@
 [package]
 name = "twenty48"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "2048 game logic and Bevy rewrite"
 publish = false
