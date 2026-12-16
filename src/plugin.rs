@@ -1925,12 +1925,14 @@ mod save_file_tests {
 
     impl Drop for Unlock<'_> {
         fn drop(&mut self) {
-            let Ok(meta) = std::fs::metadata(self.0) else {
-                return;
-            };
-            let mut perms = meta.permissions();
-            perms.set_readonly(false);
-            let _ = std::fs::set_permissions(self.0, perms);
+            for path in [self.0.to_path_buf(), self.0.join("save.json")] {
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
         }
     }
 
@@ -2243,9 +2245,20 @@ mod save_file_tests {
         let parked = std::fs::read(&path).unwrap();
         let before = state.game.cells();
         let _unlock = Unlock(tmp.dir());
-        let mut perms = std::fs::metadata(tmp.dir()).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(tmp.dir(), perms).unwrap();
+        // A read-only directory blocks the temp file on Unix. On Windows that
+        // attribute does not, so the save file itself is locked and replace fails.
+        #[cfg(unix)]
+        {
+            let mut perms = std::fs::metadata(tmp.dir()).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(tmp.dir(), perms).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
         apply_move(&mut state, Direction::Right);
         assert_ne!(state.game.cells(), before);
         assert_eq!(state.best, 7);
@@ -2320,7 +2333,7 @@ mod save_file_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod test_hook_tests {
     use super::*;
     use crate::rng::GameRng;

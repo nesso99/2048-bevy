@@ -1,5 +1,6 @@
 //! Opt-in QA hook. Off unless `TWENTY48_TEST_HOOK` is a directory the current
 //! user owns with no group or world access. Use `$XDG_RUNTIME_DIR/twenty48-hook`.
+//! On Windows the hook stays off.
 //!
 //! Moves and new game write the real `save.json`. Set `XDG_DATA_HOME` to an
 //! isolated directory before launching, or the hook changes the user's save.
@@ -10,17 +11,59 @@
 
 use crate::logic::{Direction, Game};
 use bevy::prelude::Resource;
+#[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::{Read, Seek, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 // Linux open(2). O_NOFOLLOW rejects a symlink `in`. O_NONBLOCK keeps a FIFO
 // from stalling the game thread if one is swapped in after the type check.
+#[cfg(unix)]
 const O_NOFOLLOW: i32 = 0x20000;
+#[cfg(unix)]
 const O_NONBLOCK: i32 = 0x800;
 
+/// Windows has no unix-socket hook. `TWENTY48_TEST_HOOK` is ignored.
+#[cfg(windows)]
+#[derive(Resource)]
+pub struct TestHook {
+    _private: (),
+}
+
+#[cfg(windows)]
+impl TestHook {
+    pub fn from_env() -> Option<Self> {
+        match std::env::var_os("TWENTY48_TEST_HOOK") {
+            Some(dir) if !dir.is_empty() => {
+                eprintln!("twenty48: test hook off (unix only)");
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn poll(&mut self) -> Vec<HookAction> {
+        Vec::new()
+    }
+
+    pub fn write_state(&self, _game: &Game, _best: u32) {}
+
+    pub fn prepare_frame(&self) -> std::io::Result<PathBuf> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "test hook is unix-only",
+        ))
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookAction {
     Move(Direction),
@@ -29,6 +72,7 @@ pub enum HookAction {
     Frame,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_command(line: &str) -> Option<HookAction> {
     match line.trim().to_ascii_lowercase().as_str() {
         "left" => Some(HookAction::Move(Direction::Left)),
@@ -42,11 +86,13 @@ pub fn parse_command(line: &str) -> Option<HookAction> {
     }
 }
 
+#[cfg(unix)]
 struct Client {
     stream: UnixStream,
     buf: String,
 }
 
+#[cfg(unix)]
 #[derive(Resource)]
 pub struct TestHook {
     dir: PathBuf,
@@ -56,6 +102,7 @@ pub struct TestHook {
     clients: Vec<Client>,
 }
 
+#[cfg(unix)]
 impl TestHook {
     pub fn open(dir: &Path) -> std::io::Result<Self> {
         ensure_private_dir(dir)?;
@@ -200,6 +247,7 @@ impl TestHook {
     }
 }
 
+#[cfg(unix)]
 fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(_) => require_private_dir(dir),
@@ -214,6 +262,7 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(unix)]
 fn require_private_dir(dir: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     let uid = std::fs::metadata("/proc/self")?.uid();
@@ -226,6 +275,7 @@ fn require_private_dir(dir: &Path) -> std::io::Result<()> {
     ))
 }
 
+#[cfg(unix)]
 fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     let meta = std::fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
@@ -250,6 +300,7 @@ fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Replace `path` with a new file. `remove_file` on a symlink unlinks the
 /// link, and `create_new` (O_EXCL) will not follow one planted in the gap.
+#[cfg(unix)]
 fn write_exclusive(path: &Path, body: &[u8]) -> std::io::Result<()> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if meta.file_type().is_file() || meta.file_type().is_symlink() {
@@ -274,6 +325,7 @@ fn write_exclusive(path: &Path, body: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn push_text(buf: &mut String, text: &str, out: &mut Vec<HookAction>) {
     buf.push_str(text);
     while let Some(i) = buf.find('\n') {
@@ -284,7 +336,7 @@ fn push_text(buf: &mut String, text: &str, out: &mut Vec<HookAction>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
